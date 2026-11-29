@@ -148,6 +148,63 @@ func (h *RecognitionHandler) UpdateFace(w http.ResponseWriter, r *http.Request) 
 	writeJSON(w, http.StatusOK, face)
 }
 
+// MergeFaces объединяет записи справочника лиц.
+//
+// POST /api/v1/faces/{id}/merge {ids: [...]}
+//
+// Оператор называет одного и того же человека несколько раз (или заводит
+// его руками и потом ещё раз через «Неопознанные») — получаются дубли с
+// одинаковым именем. Объединение переносит события дублей на основную
+// запись и удаляет лишние строки.
+func (h *RecognitionHandler) MergeFaces(w http.ResponseWriter, r *http.Request) {
+	id, err := uuid.Parse(chi.URLParam(r, "id"))
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid id"})
+		return
+	}
+
+	var req struct {
+		IDs []string `json:"ids"`
+	}
+	if err := decodeJSONBody(r, &req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+
+	sources := make([]uuid.UUID, 0, len(req.IDs))
+	for _, raw := range req.IDs {
+		src, err := uuid.Parse(strings.TrimSpace(raw))
+		if err != nil || src == id {
+			// Свой же id в списке и мусор — не повод отказывать: просто
+			// пропускаем, объединять запись саму с собой нечего.
+			continue
+		}
+		sources = append(sources, src)
+	}
+	if len(sources) == 0 {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "нужно выбрать хотя бы одно лицо для объединения"})
+		return
+	}
+
+	face, err := h.repo.GetFace(r.Context(), id)
+	if err != nil {
+		writeRecognitionError(w, err)
+		return
+	}
+
+	matched, err := h.repo.MergeFaces(r.Context(), id, face.Name, sources)
+	if err != nil {
+		writeRecognitionError(w, err)
+		return
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"face":    face,
+		"merged":  len(sources),
+		"matched": matched,
+	})
+}
+
 // DeleteFace удаляет лицо из справочника.
 // DELETE /api/v1/faces/{id}
 func (h *RecognitionHandler) DeleteFace(w http.ResponseWriter, r *http.Request) {

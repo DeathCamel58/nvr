@@ -3227,6 +3227,14 @@ export const facesAPI = {
     }>(`/faces/${id}/appearances`, { params: { days, ...(min ? { min } : {}) } }),
   /** Пересчитать биометрию по загруженному эталонному снимку. */
   computeEmbedding: (id: string) => api.post<KnownFace>(`/faces/${id}/embedding`),
+  /**
+   * Объединить дубли в запись `id`.
+   *
+   * События дублей переезжают на основную запись, сами дубли удаляются.
+   */
+  merge: (id: string, ids: string[]) =>
+    api.post<{ face: KnownFace; merged: number; matched: number }>(
+      `/faces/${id}/merge`, { ids }),
 }
 
 export const platesAPI = {

@@ -722,6 +722,8 @@ func NewRouter(cfg RouterConfig) *chi.Mux {
 			r.Post("/faces", recogH.CreateFace)
 			r.Patch("/faces/{id}", recogH.UpdateFace)
 			r.Delete("/faces/{id}", recogH.DeleteFace)
+			// Объединение дублей: один человек, названный дважды
+			r.Post("/faces/{id}/merge", recogH.MergeFaces)
 
 			// Неопознанные лица: группы похожих кадров и
 			// присвоение имени задним числом

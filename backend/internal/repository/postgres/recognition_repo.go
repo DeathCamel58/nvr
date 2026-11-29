@@ -135,6 +135,43 @@ func (r *RecognitionRepo) UpdateFace(ctx context.Context, id uuid.UUID, req doma
 	return nil
 }
 
+// MergeFaces переносит события дублей на основную запись и удаляет дубли.
+//
+// Один человек, названный дважды, — это две записи в справочнике и события,
+// разложенные по ним. После объединения у всех событий дублей появляется
+// matched_id основной записи: в архиве и в поиске имя остаётся одним, а
+// «где видели» находит кадры по вектору основной записи.
+func (r *RecognitionRepo) MergeFaces(ctx context.Context, target uuid.UUID,
+	name string, sources []uuid.UUID) (int64, error) {
+	if len(sources) == 0 {
+		return 0, nil
+	}
+
+	tx, err := r.db.Begin(ctx)
+	if err != nil {
+		return 0, fmt.Errorf("merge faces: %w", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	tag, err := tx.Exec(ctx, `
+		UPDATE detection_events
+		SET matched_id = $1, matched_name = $2, match_type = 'known'
+		WHERE matched_id = ANY($3)`, target, name, sources)
+	if err != nil {
+		return 0, fmt.Errorf("merge faces events: %w", err)
+	}
+
+	if _, err := tx.Exec(ctx,
+		`DELETE FROM known_faces WHERE id = ANY($1)`, sources); err != nil {
+		return 0, fmt.Errorf("merge faces delete: %w", err)
+	}
+
+	if err := tx.Commit(ctx); err != nil {
+		return 0, fmt.Errorf("merge faces commit: %w", err)
+	}
+	return tag.RowsAffected(), nil
+}
+
 // UpdateFacePhoto сохраняет путь к эталонному снимку лица.
 func (r *RecognitionRepo) UpdateFacePhoto(ctx context.Context, id uuid.UUID, photoPath string) error {
 	tag, err := r.db.Exec(ctx,

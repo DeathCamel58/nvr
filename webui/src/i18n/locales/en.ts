@@ -1069,6 +1069,16 @@ export default {
     appearancesEmpty: 'The system has not seen this face during the period',
     appearancesFailed: 'Could not load the frames',
     appearancesScore: 'Similarity: {{score}} %',
+    mergeHint: 'Merge duplicates: the same person in another record',
+    mergeTitle: 'Merge into «{{name}}»',
+    mergeIntro:
+      'Select the records that belong to the same person: their frames move into this record and the records are deleted. The name and biometrics of this record are kept.',
+    mergeTwins: 'Records with the same name: {{count}} — usually these are the duplicates',
+    mergeEmpty: 'There are no other records in the directory',
+    mergeCreated: 'added {{date}}',
+    mergeAction: 'Merge ({{count}})',
+    mergeDone: 'Records merged: {{count}}, frames moved: {{events}}',
+    mergeFailed: 'Could not merge the records',
     confirmDeleteFace: 'Delete «{{name}}» from the directory?',
     entryDeleted: 'Record deleted',
 

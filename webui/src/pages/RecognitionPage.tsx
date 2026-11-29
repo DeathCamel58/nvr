@@ -9,7 +9,7 @@ import { useAsync } from '../hooks/useApi'
 import { useToast } from '../context/ToastContext'
 import {
   UserPlus, Car, Trash2, Pencil, ShieldAlert, ToggleLeft, ToggleRight, X, Upload,
-  Search, RefreshCw,
+  Search, RefreshCw, Merge,
 } from 'lucide-react'
 
 // Справочники известных лиц и автомобильных номеров.
@@ -349,6 +349,8 @@ function FacesTab() {
   const [creating, setCreating] = useState(false)
   // Лицо, для которого открыт список кадров: «где я его видел».
   const [appearancesFor, setAppearancesFor] = useState<KnownFace | null>(null)
+  // Лицо, к которому присоединяем дубли: «это тот же человек».
+  const [merging, setMerging] = useState<KnownFace | null>(null)
 
   const { data, loading, refetch } = useAsync<any>(
     () => facesAPI.list(showDisabled),
@@ -400,6 +402,21 @@ function FacesTab() {
     }
   }
 
+  /** Присоединить дубли к этой записи: события переезжают, дубли удаляются. */
+  const handleMerge = async (target: KnownFace, ids: string[]): Promise<boolean> => {
+    try {
+      const res = await facesAPI.merge(target.id, ids)
+      success(t('recognitionPage.mergeDone', {
+        count: res.data.merged, events: res.data.matched,
+      }))
+      refetch()
+      return true
+    } catch (e: any) {
+      error(e?.response?.data?.error || t('recognitionPage.mergeFailed'))
+      return false
+    }
+  }
+
   if (loading) return <div className="spinner" />
 
   return (
@@ -428,6 +445,7 @@ function FacesTab() {
           onToggle={handleToggle}
           onAppearances={setAppearancesFor}
           onCompute={handleCompute}
+          onMerge={setMerging}
         />
       )}
 
@@ -451,17 +469,26 @@ function FacesTab() {
           onCompute={() => handleCompute(appearancesFor)}
         />
       )}
+      {merging && (
+        <MergeFaceModal
+          face={merging}
+          faces={faces}
+          onClose={() => setMerging(null)}
+          onMerge={(ids) => handleMerge(merging, ids)}
+        />
+      )}
     </div>
   )
 }
 
-function FaceGrid({ faces, onEdit, onDelete, onToggle, onAppearances, onCompute }: {
+function FaceGrid({ faces, onEdit, onDelete, onToggle, onAppearances, onCompute, onMerge }: {
   faces: KnownFace[]
   onEdit: (f: KnownFace) => void
   onDelete: (f: KnownFace) => void
   onToggle: (f: KnownFace) => void
   onAppearances: (f: KnownFace) => void
   onCompute: (f: KnownFace) => void
+  onMerge: (f: KnownFace) => void
 }) {
   const { t } = useTranslation()
   return (
@@ -529,6 +556,13 @@ function FaceGrid({ faces, onEdit, onDelete, onToggle, onAppearances, onCompute 
               onClick={() => onAppearances(f)}
             >
               <Search size={13} />
+            </button>
+            <button
+              className="btn btn-outline btn-sm"
+              title={t('recognitionPage.mergeHint')}
+              onClick={() => onMerge(f)}
+            >
+              <Merge size={13} />
             </button>
             <button className="btn btn-outline btn-sm" title={t('recognitionPage.editHint')} onClick={() => onEdit(f)}>
               <Pencil size={13} />
@@ -603,8 +637,16 @@ function FaceAppearancesModal({ face, onClose, onCompute }: {
     const date = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`
     const hhmm = `${pad(d.getHours())}:${pad(d.getMinutes())}`
     const exact = `${hhmm}:${pad(d.getSeconds())}`
+    // Конец окна строго позже начала, иначе архив справедливо ругается:
+    // минута события — начало, следующая минута — конец. Для 23:59 конец
+    // оставляем пустым: это значит «до конца суток».
+    const endTotal = d.getHours() * 60 + d.getMinutes() + 1
+    const end = endTotal >= 24 * 60
+      ? ''
+      : `${pad(Math.floor(endTotal / 60))}:${pad(endTotal % 60)}`
     const params = new URLSearchParams({
-      date, cameras: item.camera_id, from_time: hhmm, to_time: hhmm, t: exact,
+      date, cameras: item.camera_id, from_time: hhmm, t: exact,
+      ...(end ? { to_time: end } : {}),
     })
     navigate(`/recordings?${params.toString()}`)
   }
@@ -699,6 +741,125 @@ function FaceAppearancesModal({ face, onClose, onCompute }: {
           ))}
         </div>
       )}
+    </ModalShell>
+  )
+}
+
+/**
+ * Объединение дублей справочника.
+ *
+ * Один человек, названный дважды (руками и через «Неопознанные»), — это две
+ * записи и события, разложенные по ним. Здесь оператор выбирает, какие
+ * записи присоединить к текущей: события переезжают, дубли удаляются.
+ * Записи с тем же именем показываются первыми — обычно это и есть дубли.
+ */
+function MergeFaceModal({ face, faces, onClose, onMerge }: {
+  face: KnownFace
+  faces: KnownFace[]
+  onClose: () => void
+  onMerge: (ids: string[]) => Promise<boolean>
+}) {
+  const { t } = useTranslation()
+  const [selected, setSelected] = useState<string[]>([])
+  const [busy, setBusy] = useState(false)
+
+  const key = face.name.trim().toLowerCase()
+  const others = faces
+    .filter((f) => f.id !== face.id)
+    .slice()
+    .sort((a, b) => {
+      const aTwin = a.name.trim().toLowerCase() === key ? 0 : 1
+      const bTwin = b.name.trim().toLowerCase() === key ? 0 : 1
+      if (aTwin !== bTwin) return aTwin - bTwin
+      return a.name.localeCompare(b.name)
+    })
+  const twins = others.filter((f) => f.name.trim().toLowerCase() === key).length
+
+  const toggle = (id: string) => setSelected((prev) => (
+    prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]
+  ))
+
+  const run = async () => {
+    if (selected.length === 0) return
+    setBusy(true)
+    const ok = await onMerge(selected)
+    setBusy(false)
+    if (ok) onClose()
+  }
+
+  return (
+    <ModalShell title={t('recognitionPage.mergeTitle', { name: face.name })} onClose={onClose} wide>
+      <p style={{ fontSize: 12, color: 'var(--text-secondary)', margin: 0 }}>
+        {t('recognitionPage.mergeIntro')}
+      </p>
+      {twins > 0 && (
+        <p style={{ fontSize: 12, color: 'var(--warning, #f59e0b)', margin: 0 }}>
+          {t('recognitionPage.mergeTwins', { count: twins })}
+        </p>
+      )}
+
+      {others.length === 0 ? (
+        <div style={{ fontSize: 13, color: 'var(--text-secondary)' }}>
+          {t('recognitionPage.mergeEmpty')}
+        </div>
+      ) : (
+        <div style={{ display: 'grid', gap: 6, maxHeight: '50vh', overflowY: 'auto' }}>
+          {others.map((f) => {
+            const checked = selected.includes(f.id)
+            return (
+              <label
+                key={f.id}
+                style={{
+                  display: 'flex', alignItems: 'center', gap: 10, cursor: 'pointer',
+                  border: `1px solid ${checked ? 'var(--accent)' : 'var(--border)'}`,
+                  borderRadius: 8, padding: 8,
+                  opacity: f.enabled ? 1 : 0.6,
+                }}
+              >
+                <input type="checkbox" checked={checked} onChange={() => toggle(f.id)} />
+                <span style={{
+                  width: 40, height: 40, borderRadius: 6, overflow: 'hidden',
+                  background: 'var(--bg-secondary)', flexShrink: 0,
+                }}>
+                  {f.photo_path && (
+                    <img
+                      src={facesAPI.photoURL(f.id)}
+                      alt=""
+                      style={{ width: '100%', height: '100%', objectFit: 'cover' }}
+                    />
+                  )}
+                </span>
+                <span style={{ minWidth: 0, flex: 1 }}>
+                  <span style={{ display: 'block', fontSize: 13, fontWeight: 600 }}>
+                    {f.name}
+                  </span>
+                  <span style={{
+                    display: 'block', fontSize: 11, color: 'var(--text-secondary)',
+                    overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
+                  }}>
+                    {f.note ? `${f.note} · ` : ''}
+                    {t('recognitionPage.mergeCreated', { date: formatDateTime(f.created_at) })}
+                    {f.has_embedding ? '' : ` · ${t('recognitionPage.noBiometrics')}`}
+                  </span>
+                </span>
+              </label>
+            )
+          })}
+        </div>
+      )}
+
+      <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
+        <button className="btn btn-outline btn-sm" onClick={onClose}>
+          {t('common.cancel')}
+        </button>
+        <button
+          className="btn btn-primary btn-sm"
+          disabled={busy || selected.length === 0}
+          onClick={() => void run()}
+        >
+          <Merge size={13} /> {t('recognitionPage.mergeAction', { count: selected.length })}
+        </button>
+      </div>
     </ModalShell>
   )
 }
