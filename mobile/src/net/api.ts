@@ -28,6 +28,60 @@ import type { SipLineInfo } from './sipClient';
  * эндпоинта refresh нет. Без этих данных приложение через день требовало
  * удалить сервер и добавить его заново.
  */
+/**
+ * Найденное событие поиска по архиву.
+ *
+ * Повторяет ответ `GET /archive/search`, но только нужные телефону поля:
+ * рамку, вектор и путь к снимку списку не нужны — снимок берётся по
+ * event_id отдельным запросом.
+ */
+export interface SemanticMatch {
+  event_id: string;
+  camera_id: string;
+  camera_name: string;
+  /** Запись, в которой лежит событие. Пусто, если клипа за событием нет. */
+  recording_id?: string;
+  timestamp: string;
+  object_class: string;
+  /** Цвет объекта, посчитанный детектором (red, blue, grey…). */
+  color?: string;
+  /** Косинус сходства с запросом. 0 — событие найдено по словам. */
+  score: number;
+  /** Совпало по точным признакам: класс, цвет, номер, имя. */
+  lexical?: boolean;
+  /** Описание кадра зрячей моделью (если подписи включены). */
+  caption?: string;
+  /** Имя из справочника: человек или владелец номера. */
+  matched_name?: string;
+}
+
+/** Ответ поиска по архиву: страница найденных событий. */
+export interface SemanticSearchPage {
+  query: string;
+  total: number;
+  results: SemanticMatch[];
+  /** Чем разобрана фраза: llm или dictionary. */
+  parsed_by?: string;
+  parsed?: { classes?: string[]; colors?: string[] };
+}
+
+/** Запись справочника лиц — для выбора человека в поиске. */
+export interface KnownFaceBrief {
+  id: string;
+  name: string;
+  note?: string;
+  /** false означает «снимок есть, биометрия не рассчитана». */
+  has_embedding?: boolean;
+}
+
+/** Запись справочника номеров — для выбора машины в поиске. */
+export interface KnownPlateBrief {
+  id: string;
+  plate: string;
+  owner?: string;
+  note?: string;
+}
+
 export interface ApiCredentials {
   username: string;
   password: string;
@@ -514,6 +568,67 @@ export class ApiClient {
       throw toApiError(response.status, response.data, new Error('events'));
     }
     return response.data as EventsPage;
+  }
+
+  /**
+   * Поиск по архиву: слова и смысл.
+   *
+   * `q` — фраза обычными словами («красная машина», «Катя»). Сервер сам
+   * решает, искать по словам или по вектору кадра, и возвращает найденные
+   * события за период. Период задаётся датами включительно (`fromDate`,
+   * `toDate`), не больше 92 дней — ограничение сервера.
+   */
+  async searchArchive(params: {
+    q: string;
+    fromDate?: string;
+    toDate?: string;
+    cameraId?: string;
+    limit?: number;
+    offset?: number;
+  }): Promise<SemanticSearchPage> {
+    const response = await this.http.get('/archive/search', {
+      params: {
+        q: params.q,
+        from_date: params.fromDate || undefined,
+        to_date: params.toDate || undefined,
+        camera_id: params.cameraId || undefined,
+        limit: params.limit ?? 40,
+        offset: params.offset ?? 0,
+      },
+      // Обычного таймаута здесь мало: «по смыслу» — это ещё и разбор фразы
+      // моделью, а на процессоре он занимает секунды-десятки секунд.
+      timeout: 60000,
+    });
+    if (response.status !== 200) {
+      throw toApiError(response.status, response.data, new Error('search'));
+    }
+    return response.data as SemanticSearchPage;
+  }
+
+  /**
+   * Справочник известных лиц.
+   *
+   * Нужен, чтобы искать «когда видели Катю» выбором человека, а не набором
+   * имени руками. Недоступен без прав на распознавание — вызывающий код
+   * прячет выбор, если список не пришёл.
+   */
+  async listFaces(): Promise<KnownFaceBrief[]> {
+    const response = await this.http.get('/faces');
+    if (response.status !== 200) {
+      throw toApiError(response.status, response.data, new Error('faces'));
+    }
+    const data = response.data as { faces?: KnownFaceBrief[] };
+    return data.faces || [];
+  }
+
+  /** Справочник известных автомобильных номеров — для поиска по машине. */
+  async listPlates(): Promise<KnownPlateBrief[]> {
+    const response = await this.http.get('/plates');
+    if (response.status !== 200) {
+      throw toApiError(response.status, response.data, new Error('plates'));
+    }
+    const data = response.data as { plates?: KnownPlateBrief[] };
+    return data.plates || [];
   }
 
   /**

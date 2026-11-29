@@ -12,6 +12,7 @@ const cameras = {
   access: 'Access',
   calls: 'Calls',
   events: 'Events',
+  search: 'Search',
   missed: 'Missed',
   missedWithCount: 'Missed · {{count}}',
   empty: 'No cameras yet',

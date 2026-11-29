@@ -223,3 +223,4 @@ mobile/android/app/google-services.json
 secrets/
 mobile/android/local-maven/
 mobile/nvr-mobile-captions.apk
+mobile/nvr-mobile-search.apk

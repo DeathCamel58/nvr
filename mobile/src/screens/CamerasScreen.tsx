@@ -200,6 +200,7 @@ export default function CamerasScreen({
   onOpenCalls,
   onOpenMissed,
   onOpenEvents,
+  onOpenSearch,
 }: {
   onOpenCamera: (camera: Camera) => void;
   onOpenArchive: () => void;
@@ -212,6 +213,8 @@ export default function CamerasScreen({
   onOpenMissed: () => void;
   /** Лента событий детекции: тревоги камер. */
   onOpenEvents: () => void;
+  /** Поиск по архиву: фраза словами, лица и номера. */
+  onOpenSearch: () => void;
 }) {
   const { t } = useTranslation();
   const { client, current, token } = useApp();
@@ -308,6 +311,11 @@ export default function CamerasScreen({
               неудобно. */}
           <Pressable style={styles.archiveButton} onPress={onOpenEvents}>
             <Text style={styles.archiveButtonText}>{t('cameras.events')}</Text>
+          </Pressable>
+          {/* Поиск по архиву — рядом с событиями: и то и другое отвечает
+              на вопрос «что было», просто разными способами. */}
+          <Pressable style={styles.archiveButton} onPress={onOpenSearch}>
+            <Text style={styles.archiveButtonText}>{t('cameras.search')}</Text>
           </Pressable>
           <Pressable style={styles.archiveButton} onPress={onOpenMissed}>
             <Text

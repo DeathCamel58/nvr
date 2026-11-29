@@ -24,6 +24,7 @@ import AccessScreen from './src/screens/AccessScreen';
 import CallsScreen from './src/screens/CallsScreen';
 import MissedCallsScreen from './src/screens/MissedCallsScreen';
 import EventsScreen from './src/screens/EventsScreen';
+import SearchScreen from './src/screens/SearchScreen';
 import CallOverlay from './src/screens/CallOverlay';
 import TvApp from './src/tv/TvApp';
 import { isTelevision } from './src/tv/device';
@@ -47,6 +48,7 @@ type Route =
   | { name: 'access' }
   | { name: 'calls' }
   | { name: 'missed' }
+  | { name: 'search' }
   | { name: 'events' };
 
 function Router() {
@@ -172,6 +174,11 @@ function Router() {
     case 'events':
       return <EventsScreen onBack={() => setRoute({ name: 'cameras' })} />;
 
+    case 'search':
+      // Поиск по архиву: слова, смысл, лица и номера. Отдельный экран,
+      // а не поле в архиве: ответ — это кадры событий, а не список файлов.
+      return <SearchScreen onBack={() => setRoute({ name: 'cameras' })} />;
+
     case 'cameras':
     default:
       return (
@@ -182,6 +189,7 @@ function Router() {
           onOpenCalls={() => setRoute({ name: 'calls' })}
           onOpenMissed={() => setRoute({ name: 'missed' })}
           onOpenEvents={() => setRoute({ name: 'events' })}
+          onOpenSearch={() => setRoute({ name: 'search' })}
           onOpenServers={() => setRoute({ name: 'servers' })}
         />
       );

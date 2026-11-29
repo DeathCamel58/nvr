@@ -13,6 +13,7 @@ import access from './access';
 import calls from './calls';
 import missed from './missed';
 import events from './events';
+import search from './search';
 import callOverlay from './callOverlay';
 import net from './net';
 import sip from './sip';
@@ -35,6 +36,7 @@ const ru = {
   calls,
   missed,
   events,
+  search,
   callOverlay,
   net,
   sip,
