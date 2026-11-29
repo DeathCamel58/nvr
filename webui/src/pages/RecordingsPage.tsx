@@ -274,6 +274,10 @@ export default function RecordingsPage() {
   // Сохранённые поиски: «сообщи, если появится красная машина».
   const [savedSearches, setSavedSearches] = useState<SavedSearch[]>([])
   const [savedSaving, setSavedSaving] = useState(false)
+  // Порог сходства для смыслового сохранённого поиска. 0.2 — значение по
+  // умолчанию: у верного класса косинус около 0.23, у случайного кадра —
+  // ниже 0.15. Меньше — больше срабатываний, больше — только точные.
+  const [savedMinScore, setSavedMinScore] = useState('0.2')
 
   const [semanticResults, setSemanticResults] = useState<SemanticMatch[]>([])
   const [semanticLoading, setSemanticLoading] = useState(false)
@@ -926,6 +930,9 @@ export default function RecordingsPage() {
         // по вектору, а не только по классу и цвету. Без текста это
         // невозможно — сервер такой запрос отклонит.
         semantic: searchMode === 'semantic' && text !== '',
+        // Порог имеет смысл только для смыслового поиска: у обычного
+        // сравниваются точные признаки, а не косинус.
+        min_score: searchMode === 'semantic' ? Number(savedMinScore) || undefined : undefined,
         detection_kinds: detectionFilter === 'all' || detectionFilter === 'none'
           ? []
           : [detectionFilter],
@@ -939,7 +946,7 @@ export default function RecordingsPage() {
     } finally {
       setSavedSaving(false)
     }
-  }, [searchInput, searchQuery, cameraMode, selected, detectionFilter, toast, t])
+  }, [searchInput, searchQuery, cameraMode, selected, detectionFilter, savedMinScore, searchMode, toast, t])
 
   const toggleSavedNotify = useCallback(async (item: SavedSearch) => {
     const next = !item.notify
@@ -1395,6 +1402,25 @@ export default function RecordingsPage() {
             {savedSaving ? <Loader2 size={12} className="spin" /> : <Save size={12} />}
             {' '}{t('recordingsPage.savedSearchSave')}
           </button>
+          {searchMode === 'semantic' && (
+            <label
+              style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12 }}
+              title={t('recordingsPage.savedSearchMinScoreHint')}
+            >
+              {t('recordingsPage.savedSearchMinScore')}
+              <input
+                className="input"
+                value={savedMinScore}
+                onChange={(e) => {
+                  // Оставляем только цифры и точку: поле числовое, и
+                  // буквы в нём привели бы к NaN в запросе.
+                  const next = e.target.value.replace(/[^0-9.]/g, '')
+                  setSavedMinScore(next)
+                }}
+                style={{ width: 64, fontSize: 12, padding: '2px 6px' }}
+              />
+            </label>
+          )}
           <span style={{ fontSize: 12, color: 'var(--text-secondary)' }}>
             {t('recordingsPage.savedSearchHint')}
           </span>

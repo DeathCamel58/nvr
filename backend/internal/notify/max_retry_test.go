@@ -21,7 +21,11 @@ func notReadyStub(t *testing.T, failTimes int) (*httptest.Server, *int) {
 	attempts := 0
 
 	var srv *httptest.Server
-	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	// TLS, а не обычный сервер: рабочий код требует https для адреса
+	// загрузки (по http файл с камеры ушёл бы открытым), и на http-стабе
+	// проверка справедливо отказывала. newMaxForStub берёт клиент сервера,
+	// который доверяет его сертификату.
+	srv = httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 
 		switch {

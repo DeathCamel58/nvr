@@ -1871,6 +1871,8 @@ export default {
     savedSearchTriggered: '작동: {{count}}',
     savedSearchSemantic: '의미 기반',
     savedSearchSemanticHint: '클래스와 색상뿐 아니라 쿼리 벡터와 화면을 비교합니다',
+    savedSearchMinScore: '임계값',
+    savedSearchMinScoreHint: '화면이 얼마나 비슷해야 하는지: 낮으면 알림이 많아지고 높으면 정확한 일치만 남습니다',
     semanticTitle: '설명으로 찾은 결과',
     semanticEmpty: '유사한 장면이 없습니다 — 다른 설명을 시도하세요',
     semanticColorRelaxed: '색상 일치가 없어 색상 필터 없이 검색했습니다.',

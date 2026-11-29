@@ -2002,6 +2002,8 @@ export default {
     savedSearchTriggered: 'triggered: {{count}}',
     savedSearchSemantic: 'by meaning',
     savedSearchSemanticHint: 'Compares the frame with the query vector, not just class and colour',
+    savedSearchMinScore: 'threshold',
+    savedSearchMinScoreHint: 'How similar the frame must be: lower gives more alerts, higher gives only exact matches',
     semanticTitle: 'Found by description',
     semanticEmpty: 'No similar frames found — try another description',
     semanticUnavailable:
