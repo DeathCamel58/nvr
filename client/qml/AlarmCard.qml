@@ -22,11 +22,9 @@ Item {
 
     visible: event !== null
     implicitWidth: 320
-    // Высота задана, а не вычисляется по содержимому: в QML обычный Item
-    // не считает размер детей сам, и без этого карточка была бы нулевой.
-    // Высоты хватает на заголовок, подпись, имя камеры, описание кадра,
-    // снимок 16:9 и кнопки.
-    implicitHeight: 340
+    // Высота считается по содержимому (см. cardColumn): у обычного Item
+    // в QML дети размер не задают, поэтому связываем с высотой колонки.
+    implicitHeight: cardColumn.implicitHeight + 24
 
     /** Понятное человеку название класса объекта. */
     function objectTitle(objectClass) {
@@ -44,30 +42,37 @@ Item {
         return objectClass
     }
 
-    /** Заголовок карточки: что произошло. */
-    function headline() {
-        if (card.event === null) {
+    /**
+     * Заголовок события: что произошло.
+     *
+     * Событие можно передать аргументом: такую же строку пишет
+     * в ленту последних тревог стена (см. AlarmList), и дублировать
+     * разбор полей в двух местах не нужно.
+     */
+    function headline(source) {
+        const ev = source === undefined ? card.event : source
+        if (ev === null || ev === undefined) {
             return ""
         }
-        switch (card.event.type) {
+        switch (ev.type) {
         case "detection":
-            return qsTr("Обнаружено: %1").arg(card.objectTitle(card.event.object_class))
+            return qsTr("Обнаружено: %1").arg(card.objectTitle(ev.object_class))
         case "audio":
-            return qsTr("Звук: %1").arg(card.objectTitle(card.event.object_class))
+            return qsTr("Звук: %1").arg(card.objectTitle(ev.object_class))
         case "access": {
-            var granted = card.event.access_granted === true
+            const granted = ev.access_granted === true
             var text = granted ? qsTr("Проход разрешён") : qsTr("Проход запрещён")
-            if (card.event.person_name && card.event.person_name.length > 0) {
-                text += " — " + card.event.person_name
-            } else if (card.event.card_number && card.event.card_number.length > 0) {
-                text += " — карта " + card.event.card_number
+            if (ev.person_name && ev.person_name.length > 0) {
+                text += " — " + ev.person_name
+            } else if (ev.card_number && ev.card_number.length > 0) {
+                text += " — карта " + ev.card_number
             }
             return text
         }
         case "stream":
-            return card.event.online === true ? qsTr("Камера вернулась") : qsTr("Камера пропала")
+            return ev.online === true ? qsTr("Камера вернулась") : qsTr("Камера пропала")
         }
-        return card.event.text ? card.event.text : qsTr("Событие")
+        return ev.text ? ev.text : qsTr("Событие")
     }
 
     /**
@@ -114,8 +119,13 @@ Item {
         border.color: card.isAlarm() ? "#e05252" : "#3b7dd8"
 
         Column {
-            anchors.fill: parent
-            anchors.margins: 12
+            id: cardColumn
+
+            // Высота по содержимому, а не фиксированная: карточка стоит
+            // поверх видео, и пустое место в ней закрывает камеры без дела.
+            x: 12
+            y: 12
+            width: card.width - 24
             spacing: 8
 
             Row {

@@ -45,6 +45,19 @@ Item {
     property var alarmEvent: null
     property string alarmCameraId: ""
 
+    /**
+     * Последние тревоги, от новых к старым.
+     *
+     * Карточка живёт четверть минуты: событие, случившееся в момент,
+     * когда оператор смотрел в другую сторону, иначе пропало бы
+     * бесследно. Лента хранит несколько последних — их видно и после
+     * того, как карточка скрылась (см. AlarmList).
+     */
+    property var recentAlarms: []
+
+    /** Сколько тревог помнит лента: больше — уже не «последние». */
+    readonly property int recentAlarmsLimit: 5
+
     /** Ячейка, для которой открыто меню действий. */
     property int menuCellIndex: -1
 
@@ -102,6 +115,28 @@ Item {
         wall.alarmEvent = event
         wall.alarmCameraId = event.camera_id ? event.camera_id : ""
         alarmTimer.restart()
+        wall.rememberAlarm(event)
+    }
+
+    /**
+     * Дописывает тревогу в ленту последних.
+     *
+     * Текст берём у карточки (см. AlarmCard.headline): строка одна и та же
+     * в обоих местах, и поправить её нужно будет только там.
+     */
+    function rememberAlarm(event) {
+        const timeText = event.time
+              ? Qt.formatTime(new Date(event.time), "hh:mm:ss")
+              : Qt.formatTime(new Date(), "hh:mm:ss")
+        const record = {
+            timeText: timeText,
+            cameraId: event.camera_id ? event.camera_id : "",
+            cameraName: event.camera_name ? event.camera_name : "",
+            text: alarmCard.headline(event)
+        }
+        // Полная замена массива, а не push: при изменении содержимого
+        // внутри var у QML не обновляются привязки и лента не перерисовалась бы.
+        wall.recentAlarms = [record].concat(wall.recentAlarms).slice(0, wall.recentAlarmsLimit)
     }
 
     /** Есть ли камера в раскладке этого экрана. */
@@ -417,6 +452,22 @@ Item {
             viewer.open(cameraId, cameraName)
         }
         onDismissed: wall.clearAlarm()
+    }
+
+    // Лента последних тревог — в противоположном углу от карточки:
+    // они не должны перекрывать друг друга.
+    AlarmList {
+        id: alarmList
+        items: wall.recentAlarms
+        anchors.right: parent.right
+        anchors.bottom: parent.bottom
+        anchors.margins: 16
+        onActivated: function (cameraId, cameraName) {
+            if (cameraId && cameraId.length > 0) {
+                viewer.open(cameraId, cameraName)
+            }
+        }
+        onCleared: wall.recentAlarms = []
     }
 
     // При первом показе подставляем сохранённый план в список, а также
