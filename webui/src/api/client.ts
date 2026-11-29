@@ -2234,6 +2234,8 @@ export interface SemanticMatch {
   snapshot_path?: string
   /** Описание кадра от зрячей модели (если подписи включены). */
   caption?: string
+  /** Имя из справочника: человек или владелец номера. */
+  matched_name?: string
 }
 
 export interface SemanticSearchData {
@@ -3161,6 +3163,28 @@ export interface RecognitionSettings {
 // (eventsPage.trigger*): код приходит с сервера, текст ставит интерфейс.
 // Русская строка рядом с кодом оказалась бы русской на всех языках сразу.
 
+/** Группа похожих неопознанных лиц: один человек, встреченный несколько раз. */
+export interface UnknownFaceCluster {
+  /** Представитель группы — самое свежее событие: по нему снимок и вектор. */
+  event_id: string
+  camera_id: string
+  first_seen: string
+  last_seen: string
+  count: number
+  snapshot_url: string
+  event_ids: string[]
+}
+
+/** Номер, который встречался в кадре за период. */
+export interface SeenPlate {
+  plate: string
+  count: number
+  last_seen: string
+  camera_id: string
+  event_id: string
+  snapshot_url: string
+}
+
 export const facesAPI = {
   list: (all = false) => api.get<{ faces: KnownFace[]; total: number }>('/faces', { params: { all } }),
   create: (data: { name: string; note?: string; is_blocked?: boolean; embedding?: number[]; photo_base64?: string }) =>
@@ -3170,6 +3194,13 @@ export const facesAPI = {
   delete: (id: string) => api.delete(`/faces/${id}`),
   // Ссылка на снимок: эндпоинт вне JWT, поэтому токен передаём в query
   photoURL: (id: string) => `/api/v1/faces/${id}/photo`,
+  /** Неопознанные лица, сгруппированные по похожести. */
+  unknown: (days = 30, limit = 40) =>
+    api.get<{ clusters: UnknownFaceCluster[]; total: number; threshold: number; period_days: number }>(
+      '/faces/unknown', { params: { days, limit } }),
+  /** Назвать лицо: имя закрепляется и за уже записанными событиями. */
+  nameUnknown: (data: { event_id: string; name: string; note?: string; is_blocked?: boolean }) =>
+    api.post<{ face: KnownFace; matched: number }>('/faces/unknown/name', data),
 }
 
 export const platesAPI = {
@@ -3180,6 +3211,13 @@ export const platesAPI = {
     api.patch<KnownPlate>(`/plates/${id}`, data),
   delete: (id: string) => api.delete(`/plates/${id}`),
   photoURL: (id: string) => `/api/v1/plates/${id}/photo`,
+  /** Номера, которые встречались в кадре: из этого списка и называют владельца. */
+  seen: (days = 30, limit = 100) =>
+    api.get<{ plates: SeenPlate[]; total: number; period_days: number }>(
+      '/plates/seen', { params: { days, limit } }),
+  /** Записать номер в справочник с именем владельца (и задним числом тоже). */
+  nameSeen: (data: { plate: string; owner: string; note?: string; is_blocked?: boolean }) =>
+    api.post<{ plate: KnownPlate; matched: number }>('/plates/seen/name', data),
 }
 
 export const recognitionAPI = {

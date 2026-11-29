@@ -85,6 +85,9 @@ type RouterConfig struct {
 	// nil означает, что модель недоступна: поиск по картинке выключен,
 	// а остальной архив работает как раньше.
 	Embedder handlers.TextEmbedder
+	// FaceEmbedder — модель «снимок → вектор лица». Нужна, чтобы назвать
+	// человека задним числом: у старых событий вектор лица не сохранён.
+	FaceEmbedder handlers.FaceEmbedder
 	// LLM — разбор запроса оператора языковой моделью. nil — словарь.
 	LLM *llm.Client
 	// SavedSearchSvc — сохранённые поиски и уведомления о совпадениях.
@@ -327,6 +330,9 @@ func NewRouter(cfg RouterConfig) *chi.Mux {
 	recogH := handlers.NewRecognitionHandler(postgres.NewRecognitionRepo(cfg.DB))
 	if cfg.StorageSvc != nil {
 		recogH.WithStorage(cfg.StorageSvc)
+	}
+	if cfg.FaceEmbedder != nil {
+		recogH.WithFaceEmbedder(cfg.FaceEmbedder)
 	}
 
 	settingsRepo := postgres.NewDetectionSettingsRepo(cfg.DB)
@@ -717,17 +723,21 @@ func NewRouter(cfg RouterConfig) *chi.Mux {
 			r.Patch("/faces/{id}", recogH.UpdateFace)
 			r.Delete("/faces/{id}", recogH.DeleteFace)
 
+			// Неопознанные лица: группы похожих кадров и
+			// присвоение имени задним числом
+			r.Get("/faces/unknown", recogH.UnknownFaces)
+			r.Post("/faces/unknown/name", recogH.NameUnknownFace)
+
 			// Справочник известных автомобильных номеров
 			r.Get("/plates", recogH.ListPlates)
 			r.Post("/plates", recogH.CreatePlate)
 			r.Patch("/plates/{id}", recogH.UpdatePlate)
 			r.Delete("/plates/{id}", recogH.DeletePlate)
 
-			// Сводка по справочникам
-			r.Get("/recognition/stats", recogH.Stats)
-
-			// Звук с камер: настройки, состояние и события аудиодетекции
-			r.Get("/cameras/{id}/audio", audioH.GetSettings)
+			// Номера, которые встречались в кадре: из этого
+			// списка владелец и записывается в справочник
+			r.Get("/plates/seen", recogH.SeenPlates)
+			r.Post("/plates/seen/name", recogH.NameSeenPlate)
 			r.Patch("/cameras/{id}/audio", audioH.UpdateSettings)
 			r.Get("/cameras/{id}/audio/status", audioH.Status)
 			// Двусторонняя связь: звук оператора идёт на динамик камеры.

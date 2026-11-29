@@ -638,6 +638,56 @@ async def main():
     await nc.subscribe("ai.embed.text", cb=handle_embed_text)
     logger.info("Subscribed to ai.embed.text")
 
+    async def handle_face_embed(msg):
+        """Считает вектор лица по снимку, присланному бэкендом.
+
+        Нужно, чтобы назвать лицо задним числом: событие в архиве есть,
+        а вектора в базе нет. Снимок события — это весь кадр, поэтому
+        берём самое крупное лицо: оператор называет того, кого видно.
+        """
+        recognizer = face_holder.get() if face_holder is not None else None
+        if recognizer is None or not getattr(recognizer, "available", False):
+            await msg.respond(json.dumps(
+                {"error": "face recognition is not ready"}).encode())
+            return
+
+        try:
+            payload = json.loads(msg.data.decode("utf-8"))
+            raw = base64.b64decode(payload.get("image") or "")
+        except Exception:
+            await msg.respond(json.dumps({"error": "bad request"}).encode())
+            return
+
+        if not raw:
+            await msg.respond(json.dumps({"found": False}).encode())
+            return
+
+        # Декодирование и прогон модели — в отдельном потоке: цикл кадров
+        # стоять на этом не должен.
+        def work():
+            nparr = np.frombuffer(raw, np.uint8).copy()
+            img = cv2.imdecode(nparr, cv2.IMREAD_COLOR)
+            if img is None:
+                return None
+            probes = recognizer.detect(img)
+            if not probes:
+                return None
+            # Самое крупное лицо: на общем кадре мелкие — фон.
+            return max(probes, key=lambda p: p.bbox["w"] * p.bbox["h"])
+
+        probe = await asyncio.get_running_loop().run_in_executor(None, work)
+        if probe is None:
+            await msg.respond(json.dumps({"found": False}).encode())
+            return
+        await msg.respond(json.dumps({
+            "found": True,
+            "dim": len(probe.embedding),
+            "vector": probe.embedding,
+        }).encode())
+
+    await nc.subscribe("ai.face.embed", cb=handle_face_embed)
+    logger.info("Subscribed to ai.face.embed")
+
     # Сколько событий одновременно ждут снимок. Публикатор отдаёт не больше
     # нескольких снимков сразу, поэтому ждущие задачи ограничиваем: иначе
     # всплеск событий наплодил бы сотни задач, каждая со своим таймаутом.

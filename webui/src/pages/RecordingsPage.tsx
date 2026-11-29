@@ -1615,6 +1615,19 @@ export default function RecordingsPage() {
                   <div style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                     {match.camera_name}
                   </div>
+                  {/* Имя из справочника: «Катя», владелец номера. По нему
+                      оператор и ищет «когда видели», поэтому оно важнее
+                      класса объекта. */}
+                  {match.matched_name && (
+                    <div
+                      style={{
+                        overflow: 'hidden', textOverflow: 'ellipsis',
+                        whiteSpace: 'nowrap', color: 'var(--accent)', fontWeight: 600,
+                      }}
+                    >
+                      {match.matched_name}
+                    </div>
+                  )}
                   {match.caption && (
                     <div
                       title={match.caption}

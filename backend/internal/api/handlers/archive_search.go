@@ -192,6 +192,26 @@ func (s archiveSearch) where(alias string, nextArg int) (string, []any) {
 	args = append(args, pattern)
 	nextArg++
 
+	// Имя или владельца из справочника ищем и по частям: оператор помнит
+	// «Катя» или «Иванов», а в справочнике записано «Катя Смирнова» или
+	// «Иванов И.И.». Отдельные условия — чтобы часть имени не тянула за
+	// собой остальной OR и не приносила лишние кадры.
+	namePlaceholder := nextArg
+	parts := strings.Fields(s.Query)
+	if len(parts) > 1 {
+		nameConditions := make([]string, 0, len(parts))
+		nameArgs := make([]any, 0, len(parts))
+		for _, part := range parts {
+			nameConditions = append(nameConditions,
+				"COALESCE("+alias+"matched_name,'') ILIKE $"+strconv.Itoa(namePlaceholder))
+			nameArgs = append(nameArgs, "%"+part+"%")
+			namePlaceholder++
+		}
+		anyParts = append(anyParts, "("+strings.Join(nameConditions, " AND ")+")")
+		args = append(args, nameArgs...)
+		nextArg = namePlaceholder
+	}
+
 	// Текст ищем ещё и по описаниям кадров: «женщина в красном платье»
 	// может быть найдена словами, которых нет в классе и цвете. Запрос
 	// к полнотекстовому индексу с русской морфологией — поэтому падежи

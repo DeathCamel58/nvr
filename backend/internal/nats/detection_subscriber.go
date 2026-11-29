@@ -460,8 +460,11 @@ func (s *DetectionSubscriber) saveEvent(ctx context.Context, ev *DetectionEvent)
 	// терять событие: поиск по признакам дополнительный, а детекция — нет.
 	saveAttributes(ctx, s.db, eventID, ev.Metadata, match.Name)
 
-	// Описание кадра ставим в очередь: модель считает его в фоне, и событие
-	// не ждёт видеокарту. Подписи выключены — просто ничего не делаем.
+	// Вектор лица сохраняем отдельно: без него нельзя ни показать
+	// неопознанные лица, ни назвать человека задним числом.
+	if ev.RecognizeFace != nil && len(ev.RecognizeFace.Embedding) > 0 {
+		saveFaceEmbedding(ctx, s.db, eventID, cameraID, eventTime, ev.RecognizeFace.Embedding)
+	}
 	if s.captioner != nil {
 		s.captioner.Submit(eventID, cameraID.String(), captionJPEG)
 	}
@@ -749,6 +752,22 @@ func saveAttributes(ctx context.Context, db *pgxpool.Pool, eventID uuid.UUID,
 	`, eventID, names, vals); err != nil {
 		log.Warn().Err(err).Str("camera_id", eventID.String()[:8]).
 			Msg("не удалось сохранить признаки события")
+	}
+}
+
+// saveFaceEmbedding сохраняет вектор лица события.
+//
+// Ошибка не должна терять событие: лицо могли распознать и без вектора,
+// а «неопознанные» — дополнительная возможность разбора, а не детекция.
+func saveFaceEmbedding(ctx context.Context, db *pgxpool.Pool, eventID, cameraID uuid.UUID,
+	eventTime time.Time, embedding []float32) {
+	if _, err := db.Exec(ctx, `
+		INSERT INTO event_faces (event_id, camera_id, timestamp, embedding)
+		VALUES ($1, $2, $3, $4)
+		ON CONFLICT (event_id) DO NOTHING
+	`, eventID, cameraID, eventTime, embedding); err != nil {
+		log.Warn().Err(err).Str("event_id", eventID.String()[:8]).
+			Msg("не удалось сохранить вектор лица события")
 	}
 }
 

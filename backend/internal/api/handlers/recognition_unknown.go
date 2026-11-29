@@ -1,0 +1,485 @@
+package handlers
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"sort"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/rs/zerolog/log"
+
+	"github.com/nvr/backend/internal/domain"
+	"github.com/nvr/backend/internal/repository/postgres"
+	"github.com/nvr/backend/internal/vector"
+)
+
+// FaceEmbedder — источник вектора лица по снимку.
+//
+// В бою это NATS-запрос к детектору (там модель InsightFace), в тестах —
+// подмена. Интерфейс, а не конкретный клиент: обработчику важно только
+// «дай вектор по картинке».
+type FaceEmbedder interface {
+	EmbedFace(ctx context.Context, jpeg []byte) ([]float32, error)
+}
+
+// WithFaceEmbedder подключает досчёт векторов лиц.
+func (h *RecognitionHandler) WithFaceEmbedder(e FaceEmbedder) *RecognitionHandler {
+	h.faceEmbedder = e
+	return h
+}
+
+// unknownFaceCluster — группа похожих неопознанных лиц.
+type unknownFaceCluster struct {
+	// EventID — представитель: самое свежее событие группы. По нему
+	// показывается снимок и с него же берётся вектор при названии.
+	EventID     string    `json:"event_id"`
+	CameraID    string    `json:"camera_id"`
+	FirstSeen   time.Time `json:"first_seen"`
+	LastSeen    time.Time `json:"last_seen"`
+	Count       int       `json:"count"`
+	SnapshotURL string    `json:"snapshot_url"`
+	// EventIDs — остальные события группы (до 20), чтобы можно было
+	// посмотреть, где ещё видели этого человека.
+	EventIDs []string `json:"event_ids"`
+}
+
+// UnknownFaces отдаёт неопознанные лица, сгруппированные по похожести.
+//
+// GET /api/v1/faces/unknown?days=30&limit=50
+//
+// Зачем группировка: за сутки одно и то же лицо попадает в кадр десятки
+// раз. Список событий оператор не разберёт, а группа «этот человек,
+// 24 раза, последний раз в 18:40» — это ровно то, что нужно назвать.
+func (h *RecognitionHandler) UnknownFaces(w http.ResponseWriter, r *http.Request) {
+	if h.repo == nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "справочник недоступен"})
+		return
+	}
+
+	days := queryInt(r, "days", 30, 1, 365)
+	limit := queryInt(r, "limit", 40, 1, 200)
+	since := time.Now().AddDate(0, 0, -days)
+
+	// Векторы для старых событий досчитываем здесь же: их нет только у
+	// событий до миграции 063, и считается это один раз на событие.
+	h.fillFaceEmbeddings(r.Context(), since, 150)
+
+	threshold := 0.45
+	if cfg, err := h.repo.GetRecognitionSettings(r.Context()); err == nil && cfg.Faces.Threshold > 0 {
+		threshold = cfg.Faces.Threshold
+	}
+
+	faces, err := h.repo.UnmatchedFaceEvents(r.Context(), since, limit*20)
+	if err != nil {
+		log.Warn().Err(err).Msg("неопознанные лица: не удалось прочитать события")
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "не удалось прочитать лица"})
+		return
+	}
+
+	clusters := clusterFaces(faces, threshold, limit)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"clusters":    clusters,
+		"total":       len(clusters),
+		"threshold":   threshold,
+		"period_days": days,
+	})
+}
+
+// NameUnknownFace называет лицо и закрепляет имя за уже записанными
+// событиями этого человека.
+//
+// POST /api/v1/faces/unknown/name {event_id, name, note, is_blocked}
+func (h *RecognitionHandler) NameUnknownFace(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		EventID   string `json:"event_id"`
+		Name      string `json:"name"`
+		Note      string `json:"note"`
+		IsBlocked bool   `json:"is_blocked"`
+	}
+	if err := decodeJSONBody(r, &req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+
+	name := strings.TrimSpace(req.Name)
+	if name == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "имя обязательно"})
+		return
+	}
+	eventID, err := uuid.Parse(strings.TrimSpace(req.EventID))
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "некорректный event_id"})
+		return
+	}
+
+	face, err := h.faceForEvent(r.Context(), eventID)
+	if err != nil {
+		status := http.StatusInternalServerError
+		if errors.Is(err, postgres.ErrNotFound) {
+			status = http.StatusNotFound
+		}
+		writeJSON(w, status, map[string]string{"error": err.Error()})
+		return
+	}
+
+	known := &domain.KnownFace{
+		Name:      name,
+		Note:      strings.TrimSpace(req.Note),
+		IsBlocked: req.IsBlocked,
+		Enabled:   true,
+	}
+	if err := h.repo.CreateFace(r.Context(), known, face.Embedding); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+
+	// Эталонный снимок — тот же кадр, что видел оператор: по нему потом
+	// легко узнать человека в справочнике.
+	if data, err := h.readSnapshot(r.Context(), face.SnapshotPath); err == nil && len(data) > 0 {
+		if path, err := h.storage.SaveReferencePhoto(r.Context(), "faces", known.ID, data); err == nil {
+			_ = h.repo.UpdateFacePhoto(r.Context(), known.ID, path)
+			known.PhotoPath = path
+		}
+	}
+
+	matched := h.backfillFaceName(r.Context(), known, face.Embedding)
+	writeJSON(w, http.StatusCreated, map[string]any{
+		"face":    known,
+		"matched": matched,
+	})
+}
+
+// SeenPlates отдаёт номера, которые встречались в кадре за период.
+//
+// GET /api/v1/plates/seen?days=30&limit=100
+func (h *RecognitionHandler) SeenPlates(w http.ResponseWriter, r *http.Request) {
+	if h.repo == nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "справочник недоступен"})
+		return
+	}
+
+	days := queryInt(r, "days", 30, 1, 365)
+	limit := queryInt(r, "limit", 100, 1, 500)
+	since := time.Now().AddDate(0, 0, -days)
+
+	plates, err := h.repo.SeenPlates(r.Context(), since, limit)
+	if err != nil {
+		log.Warn().Err(err).Msg("номера в кадре: не удалось прочитать события")
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "не удалось прочитать номера"})
+		return
+	}
+
+	out := make([]map[string]any, 0, len(plates))
+	for _, item := range plates {
+		out = append(out, map[string]any{
+			"plate":        item.Plate,
+			"count":        item.Count,
+			"last_seen":    item.LastSeen,
+			"camera_id":    item.CameraID,
+			"event_id":     item.EventID,
+			"snapshot_url": "/api/v1/events/" + item.EventID.String() + "/snapshot",
+		})
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"plates":      out,
+		"total":       len(out),
+		"period_days": days,
+	})
+}
+
+// NameSeenPlate записывает номер в справочник с именем владельца и
+// проставляет это имя уже записанным событиям.
+//
+// POST /api/v1/plates/seen/name {plate, owner, note, is_blocked}
+func (h *RecognitionHandler) NameSeenPlate(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Plate     string `json:"plate"`
+		Owner     string `json:"owner"`
+		Note      string `json:"note"`
+		IsBlocked bool   `json:"is_blocked"`
+	}
+	if err := decodeJSONBody(r, &req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	plate := strings.TrimSpace(req.Plate)
+	owner := strings.TrimSpace(req.Owner)
+	if plate == "" || owner == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "нужны номер и имя владельца"})
+		return
+	}
+
+	// Номер мог уже быть в справочнике — тогда дописываем владельца,
+	// а не падаем на уникальности.
+	existing, err := h.repo.FindPlate(r.Context(), plate)
+	var known *domain.KnownPlate
+	if err == nil && existing != nil {
+		update := domain.UpdateKnownPlateRequest{Owner: &owner}
+		if note := strings.TrimSpace(req.Note); note != "" {
+			update.Note = &note
+		}
+		if req.IsBlocked {
+			blocked := true
+			update.IsBlocked = &blocked
+		}
+		if err := h.repo.UpdatePlate(r.Context(), existing.ID, update); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+			return
+		}
+		existing.Owner = owner
+		known = existing
+	} else {
+		known = &domain.KnownPlate{
+			Plate:     plate,
+			Owner:     owner,
+			Note:      strings.TrimSpace(req.Note),
+			IsBlocked: req.IsBlocked,
+		}
+		if err := h.repo.CreatePlate(r.Context(), known); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+			return
+		}
+	}
+
+	matched, err := h.repo.BackfillPlateEvents(r.Context(), plate, known.ID, owner)
+	if err != nil {
+		log.Warn().Err(err).Str("plate", plate).Msg("не удалось проставить имя номеру задним числом")
+	}
+	writeJSON(w, http.StatusCreated, map[string]any{
+		"plate":   known,
+		"matched": matched,
+	})
+}
+
+// faceForEvent возвращает вектор лица события, досчитывая его при
+// необходимости из снимка.
+func (h *RecognitionHandler) faceForEvent(ctx context.Context, eventID uuid.UUID) (*postgres.FaceEvent, error) {
+	if face, err := h.repo.FaceEventByID(ctx, eventID); err == nil && len(face.Embedding) > 0 {
+		return face, nil
+	}
+
+	path, err := h.repo.SnapshotPathByEventID(ctx, eventID)
+	if err != nil {
+		return nil, postgres.ErrNotFound
+	}
+	if path == "" {
+		return nil, errors.New("у события нет снимка — назвать лицо не по чему")
+	}
+
+	embedding, err := h.embedSnapshot(ctx, path)
+	if err != nil {
+		return nil, err
+	}
+	if len(embedding) == 0 {
+		return nil, errors.New("на снимке не нашлось лица")
+	}
+
+	var cameraID uuid.UUID
+	var ts time.Time
+	if face, err := h.repo.FaceEventByID(ctx, eventID); err == nil {
+		cameraID, ts = face.CameraID, face.Timestamp
+	} else {
+		ts = time.Now()
+	}
+	if err := h.repo.SaveFaceEmbedding(ctx, eventID, cameraID, ts, embedding); err != nil {
+		log.Warn().Err(err).Msg("не удалось сохранить посчитанный вектор лица")
+	}
+
+	return &postgres.FaceEvent{
+		EventID:      eventID,
+		CameraID:     cameraID,
+		Timestamp:    ts,
+		SnapshotPath: path,
+		Embedding:    embedding,
+	}, nil
+}
+
+// fillFaceEmbeddings досчитывает векторы для событий, у которых их нет.
+//
+// Ограничение по числу и по времени: список неопознанных должен открыться
+// быстро даже на архиве из тысяч лиц. Остальное досчитается в следующий раз.
+func (h *RecognitionHandler) fillFaceEmbeddings(ctx context.Context, since time.Time, limit int) {
+	if h.faceEmbedder == nil || h.repo == nil {
+		return
+	}
+	missing, err := h.repo.FaceEventsMissingEmbedding(ctx, since, limit)
+	if err != nil || len(missing) == 0 {
+		return
+	}
+
+	deadline, cancel := context.WithTimeout(ctx, 20*time.Second)
+	defer cancel()
+
+	filled := 0
+	for _, item := range missing {
+		if deadline.Err() != nil {
+			break
+		}
+		embedding, err := h.embedSnapshot(deadline, item.SnapshotPath)
+		if err != nil || len(embedding) == 0 {
+			continue
+		}
+		if err := h.repo.SaveFaceEmbedding(deadline, item.EventID, item.CameraID,
+			item.Timestamp, embedding); err != nil {
+			continue
+		}
+		filled++
+	}
+	if filled > 0 {
+		log.Info().Int("событий", filled).Msg("лица: досчитаны векторы для неопознанных")
+	}
+}
+
+// embedSnapshot читает снимок и просит у детектора вектор лица.
+func (h *RecognitionHandler) embedSnapshot(ctx context.Context, storedPath string) ([]float32, error) {
+	data, err := h.readSnapshot(ctx, storedPath)
+	if err != nil {
+		return nil, err
+	}
+	if len(data) == 0 {
+		return nil, nil
+	}
+	return h.faceEmbedder.EmbedFace(ctx, data)
+}
+
+// readSnapshot читает файл снимка из хранилища.
+func (h *RecognitionHandler) readSnapshot(ctx context.Context, storedPath string) ([]byte, error) {
+	if h.storage == nil || storedPath == "" {
+		return nil, nil
+	}
+	data, _, err := h.storage.ReadStoredFile(ctx, storedPath)
+	return data, err
+}
+
+// backfillFaceName проставляет имя всем уже записанным событиям этого
+// человека: сравнивает векторы и обновляет те, что похожи не меньше порога.
+func (h *RecognitionHandler) backfillFaceName(ctx context.Context,
+	known *domain.KnownFace, embedding []float32) int64 {
+	threshold := 0.45
+	if cfg, err := h.repo.GetRecognitionSettings(ctx); err == nil && cfg.Faces.Threshold > 0 {
+		threshold = cfg.Faces.Threshold
+	}
+
+	// Год назад — практический предел: глубже события всё равно чистятся.
+	since := time.Now().AddDate(-1, 0, 0)
+	events, err := h.repo.UnmatchedFaceEvents(ctx, since, 5000)
+	if err != nil {
+		log.Warn().Err(err).Msg("не удалось прочитать лица для простановки имени")
+		return 0
+	}
+
+	ids := make([]uuid.UUID, 0, 64)
+	for _, item := range events {
+		if len(item.Embedding) != len(embedding) {
+			continue
+		}
+		if float64(vector.Cosine(item.Embedding, embedding)) >= threshold {
+			ids = append(ids, item.EventID)
+		}
+	}
+	if len(ids) == 0 {
+		return 0
+	}
+
+	matched, err := h.repo.SetEventsMatched(ctx, ids, known.ID, known.Name, string(domain.MatchKnown))
+	if err != nil {
+		log.Warn().Err(err).Msg("не удалось проставить имя лица событиям")
+		return 0
+	}
+	return matched
+}
+
+// clusterFaces группирует лица по похожести.
+//
+// Жадный проход по убыванию времени: событие относится к первой группе,
+// чей представитель похож на него не меньше порога, иначе становится
+// представителем новой. Порог — тот же, что у распознавания: одна и та
+// же мера похожести не должна давать разные ответы в разных местах.
+func clusterFaces(faces []postgres.FaceEvent, threshold float64, limit int) []unknownFaceCluster {
+	type group struct {
+		rep      postgres.FaceEvent
+		first    time.Time
+		last     time.Time
+		count    int
+		eventIDs []string
+	}
+
+	groups := make([]*group, 0, len(faces))
+	for _, face := range faces {
+		var target *group
+		for _, g := range groups {
+			if len(g.rep.Embedding) != len(face.Embedding) {
+				continue
+			}
+			if float64(vector.Cosine(face.Embedding, g.rep.Embedding)) >= threshold {
+				target = g
+				break
+			}
+		}
+		if target == nil {
+			groups = append(groups, &group{
+				rep:      face,
+				first:    face.Timestamp,
+				last:     face.Timestamp,
+				count:    1,
+				eventIDs: []string{face.EventID.String()},
+			})
+			continue
+		}
+		target.count++
+		if face.Timestamp.Before(target.first) {
+			target.first = face.Timestamp
+		}
+		if len(target.eventIDs) < 20 {
+			target.eventIDs = append(target.eventIDs, face.EventID.String())
+		}
+	}
+
+	out := make([]unknownFaceCluster, 0, len(groups))
+	for _, g := range groups {
+		out = append(out, unknownFaceCluster{
+			EventID:     g.rep.EventID.String(),
+			CameraID:    g.rep.CameraID.String(),
+			FirstSeen:   g.first,
+			LastSeen:    g.last,
+			Count:       g.count,
+			SnapshotURL: "/api/v1/events/" + g.rep.EventID.String() + "/snapshot",
+			EventIDs:    g.eventIDs,
+		})
+	}
+
+	// Крупные и свежие группы — первыми: их оператор и захочет назвать.
+	sort.SliceStable(out, func(i, j int) bool {
+		if out[i].Count != out[j].Count {
+			return out[i].Count > out[j].Count
+		}
+		return out[i].LastSeen.After(out[j].LastSeen)
+	})
+	if limit > 0 && len(out) > limit {
+		out = out[:limit]
+	}
+	return out
+}
+
+// queryInt читает числовой параметр запроса с проверкой границ.
+func queryInt(r *http.Request, name string, def, min, max int) int {
+	raw := strings.TrimSpace(r.URL.Query().Get(name))
+	if raw == "" {
+		return def
+	}
+	value, err := strconv.Atoi(raw)
+	if err != nil {
+		return def
+	}
+	if value < min {
+		return min
+	}
+	if value > max {
+		return max
+	}
+	return value
+}

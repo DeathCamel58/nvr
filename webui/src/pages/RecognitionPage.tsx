@@ -1,8 +1,8 @@
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import {
-  facesAPI, platesAPI, recognitionAPI,
-  KnownFace, KnownPlate, RecognitionSettings,
+  archiveAPI, facesAPI, platesAPI, recognitionAPI,
+  KnownFace, KnownPlate, RecognitionSettings, SeenPlate, UnknownFaceCluster,
 } from '../api/client'
 import { useAsync } from '../hooks/useApi'
 import { useToast } from '../context/ToastContext'
@@ -13,9 +13,11 @@ import { UserPlus, Car, Trash2, Pencil, ShieldAlert, ToggleLeft, ToggleRight, X,
 // Смысл раздела: система сопоставляет обнаруженное лицо или номер со списком,
 // и в архиве становится видно не «человек / машина», а «Иванов И.И. / А123ВС77».
 // Записи из чёрного списка помечаются как тревожные.
+type RecognitionTab = 'faces' | 'unknown' | 'plates' | 'seen'
+
 export default function RecognitionPage() {
   const { t } = useTranslation()
-  const [tab, setTab] = useState<'faces' | 'plates'>('faces')
+  const [tab, setTab] = useState<RecognitionTab>('faces')
   return (
     <div>
       <div className="page-header">
@@ -34,16 +36,301 @@ export default function RecognitionPage() {
           {t('recognitionPage.tabFaces')}
         </button>
         <button
+          className={tab === 'unknown' ? 'btn btn-primary btn-sm' : 'btn btn-outline btn-sm'}
+          onClick={() => setTab('unknown')}
+        >
+          {t('recognitionPage.tabUnknown')}
+        </button>
+        <button
           className={tab === 'plates' ? 'btn btn-primary btn-sm' : 'btn btn-outline btn-sm'}
           onClick={() => setTab('plates')}
         >
           {t('recognitionPage.tabPlates')}
         </button>
+        <button
+          className={tab === 'seen' ? 'btn btn-primary btn-sm' : 'btn btn-outline btn-sm'}
+          onClick={() => setTab('seen')}
+        >
+          {t('recognitionPage.tabSeenPlates')}
+        </button>
       </div>
 
-      {tab === 'faces' ? <FacesTab /> : <PlatesTab />}
+      {tab === 'faces' && <FacesTab />}
+      {tab === 'unknown' && <UnknownFacesTab />}
+      {tab === 'plates' && <PlatesTab />}
+      {tab === 'seen' && <SeenPlatesTab />}
 
       <RecognitionSettingsPanel />
+    </div>
+  )
+}
+
+/**
+ * Дата и время события: «30.11.26, 18:40».
+ *
+ * По одной дате не понять, было это сегодня утром или неделю назад, а по
+ * времени суток оператор узнаёт знакомый эпизод.
+ */
+function formatDateTime(iso: string): string {
+  const date = new Date(iso)
+  if (Number.isNaN(date.getTime())) return iso
+  return date.toLocaleString(undefined, {
+    day: '2-digit',
+    month: '2-digit',
+    year: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+  })
+}
+
+// --- Неопознанные лица ---
+
+/**
+ * Лица, которые система видела, но не знает, кто это.
+ *
+ * Зачем отдельно от справочника. Справочник — это то, что оператор уже
+ * завёл; а здесь — то, что накопилось само: кадры с лицами без имени,
+ * сгруппированные по похожести. Достаточно назвать группу, и имя
+ * закрепится и за прошлыми кадрами этого человека, и за будущими — по
+ * вектору лица распознавание начнёт узнавать его само.
+ */
+function UnknownFacesTab() {
+  const { t } = useTranslation()
+  const { success, error } = useToast()
+  const [days, setDays] = useState(30)
+  const [naming, setNaming] = useState<string | null>(null)
+  const [name, setName] = useState('')
+  const [saving, setSaving] = useState(false)
+  const { data, loading, refetch } = useAsync<any>(() => facesAPI.unknown(days, 40), [days])
+
+  const clusters: UnknownFaceCluster[] = data?.clusters || []
+
+  const submit = async (cluster: UnknownFaceCluster) => {
+    const trimmed = name.trim()
+    if (!trimmed) return
+    setSaving(true)
+    try {
+      const res = await facesAPI.nameUnknown({ event_id: cluster.event_id, name: trimmed })
+      success(t('recognitionPage.faceNamed', { name: trimmed, count: res.data.matched }))
+      setNaming(null)
+      setName('')
+      refetch()
+    } catch {
+      error(t('recognitionPage.nameFailed'))
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  return (
+    <div>
+      <div className="card" style={{ display: 'flex', gap: 12, alignItems: 'center', marginBottom: 16 }}>
+        <span style={{ fontSize: 13, color: 'var(--text-secondary)' }}>
+          {t('recognitionPage.unknownHint')}
+        </span>
+        <div style={{ marginLeft: 'auto', display: 'flex', alignItems: 'center', gap: 8 }}>
+          <span style={{ fontSize: 13 }}>{t('recognitionPage.period')}</span>
+          <select
+            className="input"
+            value={days}
+            onChange={(e) => setDays(Number(e.target.value))}
+            style={{ fontSize: 13, padding: '4px 8px', width: 'auto' }}
+          >
+            <option value={1}>{t('recognitionPage.periodDay')}</option>
+            <option value={7}>{t('recognitionPage.periodWeek')}</option>
+            <option value={30}>{t('recognitionPage.periodMonth')}</option>
+          </select>
+        </div>
+      </div>
+
+      {loading ? (
+        <div className="spinner" />
+      ) : clusters.length === 0 ? (
+        <div className="card" style={{ textAlign: 'center', padding: 60, color: 'var(--text-secondary)' }}>
+          <UserPlus size={48} style={{ marginBottom: 16, opacity: 0.3 }} />
+          <p>{t('recognitionPage.unknownEmpty')}</p>
+          <p style={{ fontSize: 13 }}>{t('recognitionPage.unknownEmptyHint')}</p>
+        </div>
+      ) : (
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(200px, 1fr))', gap: 16 }}>
+          {clusters.map((cluster) => (
+            <div key={cluster.event_id} className="card" style={{ padding: 0, overflow: 'hidden' }}>
+              <img
+                src={archiveAPI.snapshotUrl(cluster.event_id)}
+                alt=""
+                style={{ width: '100%', aspectRatio: '4 / 3', objectFit: 'cover', display: 'block', background: '#000' }}
+              />
+              <div style={{ padding: 12 }}>
+                <div style={{ fontSize: 13, fontWeight: 600 }}>
+                  {t('recognitionPage.unknownCount', { count: cluster.count })}
+                </div>
+                <div style={{ fontSize: 12, color: 'var(--text-secondary)', marginBottom: 8 }}>
+                  {t('recognitionPage.lastSeen', { time: formatDateTime(cluster.last_seen) })}
+                </div>
+                {naming === cluster.event_id ? (
+                  <div style={{ display: 'flex', gap: 6 }}>
+                    <input
+                      className="input"
+                      autoFocus
+                      value={name}
+                      placeholder={t('recognitionPage.unknownNamePlaceholder')}
+                      onChange={(e) => setName(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') void submit(cluster)
+                      }}
+                      style={{ fontSize: 13, padding: '4px 8px' }}
+                    />
+                    <button className="btn btn-primary btn-sm" disabled={saving} onClick={() => void submit(cluster)}>
+                      {t('recognitionPage.nameAction')}
+                    </button>
+                    <button className="btn btn-outline btn-sm" onClick={() => setNaming(null)}>
+                      <X size={12} />
+                    </button>
+                  </div>
+                ) : (
+                  <button
+                    className="btn btn-outline btn-sm"
+                    style={{ width: '100%' }}
+                    onClick={() => {
+                      setNaming(cluster.event_id)
+                      setName('')
+                    }}
+                  >
+                    <UserPlus size={12} /> {t('recognitionPage.nameAction')}
+                  </button>
+                )}
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  )
+}
+
+// --- Номера, встреченные в кадре ---
+
+/**
+ * Номера, которые распознавались за период.
+ *
+ * Здесь оператор видит, что вообще проезжало, и может записать номер
+ * в справочник с именем владельца — имя закрепится и за прошлыми
+ * событиями, и за будущими.
+ */
+function SeenPlatesTab() {
+  const { t } = useTranslation()
+  const { success, error } = useToast()
+  const [days, setDays] = useState(30)
+  const [naming, setNaming] = useState<string | null>(null)
+  const [owner, setOwner] = useState('')
+  const [saving, setSaving] = useState(false)
+  const { data, loading, refetch } = useAsync<any>(() => platesAPI.seen(days, 100), [days])
+
+  const plates: SeenPlate[] = data?.plates || []
+
+  const submit = async (plate: SeenPlate) => {
+    const trimmed = owner.trim()
+    if (!trimmed) return
+    setSaving(true)
+    try {
+      const res = await platesAPI.nameSeen({ plate: plate.plate, owner: trimmed })
+      success(t('recognitionPage.plateNamed', { plate: plate.plate, count: res.data.matched }))
+      setNaming(null)
+      setOwner('')
+      refetch()
+    } catch {
+      error(t('recognitionPage.nameFailed'))
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  return (
+    <div>
+      <div className="card" style={{ display: 'flex', gap: 12, alignItems: 'center', marginBottom: 16 }}>
+        <span style={{ fontSize: 13, color: 'var(--text-secondary)' }}>
+          {t('recognitionPage.seenHint')}
+        </span>
+        <div style={{ marginLeft: 'auto', display: 'flex', alignItems: 'center', gap: 8 }}>
+          <span style={{ fontSize: 13 }}>{t('recognitionPage.period')}</span>
+          <select
+            className="input"
+            value={days}
+            onChange={(e) => setDays(Number(e.target.value))}
+            style={{ fontSize: 13, padding: '4px 8px', width: 'auto' }}
+          >
+            <option value={1}>{t('recognitionPage.periodDay')}</option>
+            <option value={7}>{t('recognitionPage.periodWeek')}</option>
+            <option value={30}>{t('recognitionPage.periodMonth')}</option>
+          </select>
+        </div>
+      </div>
+
+      {loading ? (
+        <div className="spinner" />
+      ) : plates.length === 0 ? (
+        <div className="card" style={{ textAlign: 'center', padding: 60, color: 'var(--text-secondary)' }}>
+          <Car size={48} style={{ marginBottom: 16, opacity: 0.3 }} />
+          <p>{t('recognitionPage.seenEmpty')}</p>
+        </div>
+      ) : (
+        <div className="card">
+          <table className="table">
+            <thead>
+              <tr>
+                <th>{t('recognitionPage.colPlate')}</th>
+                <th>{t('recognitionPage.colCount')}</th>
+                <th>{t('recognitionPage.colLastSeen')}</th>
+                <th style={{ width: 320 }} />
+              </tr>
+            </thead>
+            <tbody>
+              {plates.map((plate) => (
+                <tr key={plate.plate}>
+                  <td style={{ fontFamily: 'monospace', fontWeight: 600 }}>{plate.plate}</td>
+                  <td>{plate.count}</td>
+                  <td style={{ fontSize: 13, color: 'var(--text-secondary)' }}>
+                    {formatDateTime(plate.last_seen)}
+                  </td>
+                  <td>
+                    {naming === plate.plate ? (
+                      <div style={{ display: 'flex', gap: 6 }}>
+                        <input
+                          className="input"
+                          autoFocus
+                          value={owner}
+                          placeholder={t('recognitionPage.seenOwnerPlaceholder')}
+                          onChange={(e) => setOwner(e.target.value)}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter') void submit(plate)
+                          }}
+                          style={{ fontSize: 13, padding: '4px 8px' }}
+                        />
+                        <button className="btn btn-primary btn-sm" disabled={saving} onClick={() => void submit(plate)}>
+                          {t('recognitionPage.nameAction')}
+                        </button>
+                        <button className="btn btn-outline btn-sm" onClick={() => setNaming(null)}>
+                          <X size={12} />
+                        </button>
+                      </div>
+                    ) : (
+                      <button
+                        className="btn btn-outline btn-sm"
+                        onClick={() => {
+                          setNaming(plate.plate)
+                          setOwner('')
+                        }}
+                      >
+                        <Car size={12} /> {t('recognitionPage.nameOwner')}
+                      </button>
+                    )}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
     </div>
   )
 }

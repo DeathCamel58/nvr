@@ -664,6 +664,20 @@ func main() {
 		}
 	}
 
+	// Вектор лица по снимку. Нужен, когда оператор называет человека,
+	// которого система видела раньше: у событий до миграции 063 вектор
+	// не сохранён, и его приходится досчитывать в детекторе.
+	var faceEmbedder *natspkg.FaceEmbedder
+	if cfg.NatsURL != "" {
+		fe, feErr := natspkg.NewFaceEmbedder(cfg.NatsURL)
+		if feErr != nil {
+			log.Warn().Err(feErr).Msg("назвать лицо задним числом не получится: нет связи с NATS")
+		} else {
+			defer fe.Close()
+			faceEmbedder = fe
+		}
+	}
+
 	// Смысловые сохранённые поиски сравнивают вектор кадра с вектором
 	// запроса. Модель та же, что считает векторы событий, поэтому
 	// подключаем её здесь, когда она уже создана. nil — поиски остаются
@@ -735,6 +749,7 @@ func main() {
 		DB:               db,
 		// nil допустим: тогда поиск по описанию отвечает «модель недоступна».
 		Embedder:         embedder,
+		FaceEmbedder:     faceEmbedder,
 		LLM:              llmClient,
 		SavedSearchSvc:   savedSearchSvc,
 		Go2rtcAPI:        cfg.Go2rtcAPI,

@@ -22,6 +22,9 @@ import (
 type RecognitionHandler struct {
 	repo    *postgres.RecognitionRepo
 	storage *service.StorageService
+	// faceEmbedder считает вектор лица по снимку — нужен, когда оператор
+	// называет лицо, а вектора у события ещё нет (см. recognition_unknown.go).
+	faceEmbedder FaceEmbedder
 }
 
 func NewRecognitionHandler(repo *postgres.RecognitionRepo) *RecognitionHandler {

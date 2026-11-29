@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"math"
+	"strings"
 	"sync"
 	"time"
 
@@ -118,10 +119,17 @@ func (s *RecognitionService) MatchPlate(ctx context.Context, plate string) domai
 		return domain.MatchResult{Type: domain.MatchUnknown}
 	}
 
+	// Имя в результате — владелец, если он записан: оператор ищет «когда
+	// приезжал Иванов», а сам номер уже лежит в признаках события
+	// (metadata.plate_text) и находится отдельно.
+	name := found.Plate
+	if strings.TrimSpace(found.Owner) != "" {
+		name = found.Owner
+	}
 	out := domain.MatchResult{
 		Type: domain.MatchKnown,
 		ID:   found.ID,
-		Name: found.Plate,
+		Name: name,
 	}
 	if found.IsBlocked && cfg.Plates.AlertBlocked {
 		out.Type = domain.MatchBlocked

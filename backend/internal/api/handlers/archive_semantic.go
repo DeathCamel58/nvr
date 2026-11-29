@@ -106,6 +106,9 @@ type SemanticResult struct {
 	// Caption — описание кадра, посчитанное зрячей моделью. Есть, только
 	// когда подписи включены и модель успела обработать событие.
 	Caption string `json:"caption,omitempty"`
+	// MatchedName — имя из справочника: человек или владелец номера.
+	// По нему оператор и ищет «когда видели Катю».
+	MatchedName string `json:"matched_name,omitempty"`
 }
 
 // Search ищет события по текстовому описанию.
@@ -279,6 +282,11 @@ func (h *ArchiveSearchHandler) Search(w http.ResponseWriter, r *http.Request) {
 	// «найдено person · red», а нужна любая красная одежда или любой
 	// человек. Тогда интерфейс передаёт drop=colors или drop=classes —
 	// так фильтр снимается без переписывания запроса.
+	// Имя из справочника — точный критерий, а не «похожее». Оператор,
+	// который спрашивает «когда система видела Катю», ждёт её кадры, а не
+	// подборку похожих людей: векторную выдачу в этом случае не смешиваем.
+	byName := h.queryIsReferenceName(r.Context(), query)
+
 	for _, item := range strings.Split(r.URL.Query().Get("drop"), ",") {
 		switch strings.TrimSpace(item) {
 		case "colors":
@@ -317,10 +325,14 @@ func (h *ArchiveSearchHandler) Search(w http.ResponseWriter, r *http.Request) {
 	// запроса. Вынесено в функцию, потому что при пустом результате строгого
 	// цвета поиск повторяется без него.
 	collect := func(parsed archiveSearch) ([]SemanticResult, error) {
-		vectorHits, vecErr := h.vectorHits(r.Context(), windowStart, windowEnd, cameraFilter,
-			model, queryVector, parsed, minScore, calibrated, modelScale, modelBias, want)
-		if vecErr != nil {
-			return nil, vecErr
+		var vectorHits []SemanticResult
+		if !byName {
+			var vecErr error
+			vectorHits, vecErr = h.vectorHits(r.Context(), windowStart, windowEnd, cameraFilter,
+				model, queryVector, parsed, minScore, calibrated, modelScale, modelBias, want)
+			if vecErr != nil {
+				return nil, vecErr
+			}
 		}
 
 		var lexicalHits []SemanticResult
@@ -478,6 +490,30 @@ func (h *ArchiveSearchHandler) parseQuery(ctx context.Context, query string) (ar
 	}
 	h.storeParseResult(query, merged, "llm")
 	return merged, "llm"
+}
+
+// queryIsReferenceName — совпадает ли запрос с именем из справочника.
+//
+// Сравнение точное (регистр не важен): «Катя» — имя, «человек в красном» —
+// не имя. Так «когда видели Катю» отвечает списком её кадров по времени,
+// а не подборкой похожих сцен.
+func (h *ArchiveSearchHandler) queryIsReferenceName(ctx context.Context, query string) bool {
+	q := strings.TrimSpace(query)
+	if q == "" || h.db == nil {
+		return false
+	}
+	var found bool
+	// Сравнение «содержит»: в справочнике записано «Иванов И.И.», а
+	// оператор спрашивает «Иванов». Точное совпадение здесь не годится.
+	pattern := "%" + q + "%"
+	err := h.db.QueryRow(ctx, `
+		SELECT EXISTS (SELECT 1 FROM known_faces WHERE enabled AND name ILIKE $1)
+		    OR EXISTS (SELECT 1 FROM known_plates
+		               WHERE enabled AND owner <> '' AND owner ILIKE $1)`, pattern).Scan(&found)
+	if err != nil {
+		return false
+	}
+	return found
 }
 
 // cachedParseResult достаёт разбор из кэша.
@@ -945,7 +981,8 @@ func (h *ArchiveSearchHandler) lexicalCandidates(
 	query := `
 		SELECT e.id, e.camera_id, COALESCE(c.name, ''), e.timestamp,
 		       e.object_class, COALESCE(e.snapshot_path, ''),
-		       COALESCE(e.metadata->>'color', '')
+		       COALESCE(e.metadata->>'color', ''),
+		       COALESCE(e.matched_name, '')
 		FROM detection_events e
 		LEFT JOIN cameras c ON c.id = e.camera_id
 		WHERE e.timestamp >= $1 AND e.timestamp < $2`
@@ -977,7 +1014,8 @@ func (h *ArchiveSearchHandler) lexicalCandidates(
 			timestamp time.Time
 		)
 		if scanErr := rows.Scan(&hit.EventID, &hit.CameraID, &hit.CameraName, &timestamp,
-			&hit.ObjectClass, &hit.SnapshotPath, &hit.Color); scanErr != nil {
+			&hit.ObjectClass, &hit.SnapshotPath, &hit.Color,
+			&hit.MatchedName); scanErr != nil {
 			continue
 		}
 		hit.Timestamp = timestamp.In(localZone()).Format(time.RFC3339)

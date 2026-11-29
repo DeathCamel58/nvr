@@ -238,6 +238,9 @@ func (r *RecognitionRepo) GetPlate(ctx context.Context, id uuid.UUID) (*domain.K
 // Номер нормализуется автоматически — сравнивать будем по нормализованному виду.
 func (r *RecognitionRepo) CreatePlate(ctx context.Context, p *domain.KnownPlate) error {
 	p.PlateNorm = NormalizePlate(p.Plate)
+	// В базе запись создаётся включённой; в ответе это должно быть видно,
+	// иначе интерфейс покажет только что добавленный номер выключенным.
+	p.Enabled = true
 	return r.db.QueryRow(ctx, `
 		INSERT INTO known_plates (plate, plate_norm, owner, note, photo_path, is_blocked, enabled)
 		VALUES ($1, $2, $3, $4, $5, $6, true)
