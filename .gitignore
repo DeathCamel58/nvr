@@ -222,3 +222,4 @@ mobile/android/app/google-services.json
 # У каждой установки свой (см. docs/MOBILE.md).
 secrets/
 mobile/android/local-maven/
+mobile/nvr-mobile-captions.apk
