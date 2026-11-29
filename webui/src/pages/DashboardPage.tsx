@@ -193,7 +193,14 @@ export default function DashboardPage() {
                     </div>
                     <LoadBar percent={st.used_percent} />
                     {st.error && (
-                      <div style={{ marginTop: 8, fontSize: 13, color: 'var(--warning)' }}>{st.error}</div>
+                      // Недоступный каталог — предупреждение; ещё не
+                      // созданный — просто пояснение: запись в него не
+                      // велась, и это нормально до первого события.
+                      <div style={{
+                        marginTop: 8,
+                        fontSize: 13,
+                        color: st.exists ? 'var(--warning)' : 'var(--text-secondary)',
+                      }}>{st.error}</div>
                     )}
                   </>
                 ) : (
