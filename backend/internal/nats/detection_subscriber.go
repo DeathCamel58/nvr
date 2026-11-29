@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -677,10 +678,64 @@ func saveEmbedding(ctx context.Context, db *pgxpool.Pool, eventID uuid.UUID,
 		model = "clip"
 	}
 
+	// Вектор пишется в обе колонки сразу. pgvector нужен поиску (индекс и
+	// косинус в базе), bytea — откату на прежнюю версию и установкам без
+	// расширения: они читают старую колонку и о новой не знают.
+	if len(vec) == vectorDim && pgVectorAvailable(ctx, db) {
+		_, err := db.Exec(ctx, `
+			INSERT INTO event_embeddings (event_id, model, dim, vector, vec)
+			VALUES ($1, $2, $3, $4, $5::vector)
+			ON CONFLICT (event_id, model) DO NOTHING
+		`, eventID, model, len(vec), vector.Encode(vec), vector.Format(vec))
+		if err == nil {
+			return nil
+		}
+		// Ошибка pgvector не должна терять событие: байтовый вариант
+		// остаётся рабочим, а поиск переключится на память.
+		log.Warn().Err(err).Msg("не удалось записать вектор в pgvector, пишу только bytea")
+	}
+
 	_, err := db.Exec(ctx, `
 		INSERT INTO event_embeddings (event_id, model, dim, vector)
 		VALUES ($1, $2, $3, $4)
 		ON CONFLICT (event_id, model) DO NOTHING
 	`, eventID, model, len(vec), vector.Encode(vec))
 	return err
+}
+
+// vectorDim — размерность вектора модели ViT-B-32.
+//
+// Колонка pgvector объявлена как vector(512). Вектор другой длины в неё не
+// вставится, поэтому такие модели продолжают писать только bytea, а не
+// роняют сохранение события.
+const vectorDim = 512
+
+var (
+	pgVectorOnce sync.Once
+	pgVectorOK   bool
+)
+
+// pgVectorAvailable сообщает, есть ли в базе колонка pgvector.
+//
+// Проверяем один раз за жизнь процесса: колонка появляется миграцией при
+// старте, а база может быть ещё не переведена на образ с расширением —
+// тогда INSERT с vec падал бы на каждом событии.
+func pgVectorAvailable(ctx context.Context, db *pgxpool.Pool) bool {
+	pgVectorOnce.Do(func() {
+		var exists bool
+		err := db.QueryRow(ctx, `
+			SELECT EXISTS (
+				SELECT 1 FROM information_schema.columns
+				WHERE table_name = 'event_embeddings' AND column_name = 'vec'
+			)`).Scan(&exists)
+		if err != nil {
+			log.Warn().Err(err).Msg("не удалось проверить колонку pgvector")
+			return
+		}
+		pgVectorOK = exists
+		if exists {
+			log.Info().Msg("векторы событий пишутся в pgvector")
+		}
+	})
+	return pgVectorOK
 }

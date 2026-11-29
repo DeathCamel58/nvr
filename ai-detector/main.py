@@ -404,9 +404,12 @@ def start_backfill_when_ready(holder, db_url: str):
     if embedder is None or not db_url:
         return
 
-    from embedding_backfill import run_backfill, run_color_backfill
+    from embedding_backfill import run_backfill, run_color_backfill, run_vector_upgrade
 
     try:
+        # Сначала переносим уже посчитанные векторы в pgvector: иначе поиск
+        # по старой части архива шёл бы без индекса и только по памяти.
+        run_vector_upgrade(db_url)
         run_backfill(db_url, embedder, embedder.label,
                      limit=int(os.getenv("EMBED_BACKFILL_LIMIT", "2000")))
         # Цвет объектов в старых событиях: без него поиск «красная машина»

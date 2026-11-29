@@ -30,6 +30,29 @@ func TestDecodeRejectsBrokenData(t *testing.T) {
 	}
 }
 
+func TestFormat(t *testing.T) {
+	// Формат pgvector: «[0.5,-0.25]». Проверяем именно строку, потому что
+	// её разбирает база, и от синтаксиса зависит, пройдёт ли запрос.
+	cases := []struct {
+		name string
+		vec  []float32
+		want string
+	}{
+		{"пустой", nil, "[]"},
+		{"один элемент", []float32{1}, "[1]"},
+		{"дробные", []float32{0.5, -0.25}, "[0.5,-0.25]"},
+		{"целые как float", []float32{2, 3}, "[2,3]"},
+	}
+
+	for _, testCase := range cases {
+		t.Run(testCase.name, func(t *testing.T) {
+			if got := Format(testCase.vec); got != testCase.want {
+				t.Errorf("Format = %q, ожидалось %q", got, testCase.want)
+			}
+		})
+	}
+}
+
 func TestCosine(t *testing.T) {
 	cases := []struct {
 		name string

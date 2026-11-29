@@ -3,11 +3,13 @@ package handlers
 import (
 	"context"
 	"errors"
+	"fmt"
 	"math"
 	"net/http"
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -41,6 +43,12 @@ type ArchiveSearchHandler struct {
 	// guard — что видно тому, кто пришёл: поиск по архиву фильтруется по
 	// доступу к камере так же, как список камер и шкала дня.
 	guard *AccessGuard
+
+	// vecOnce/vecOK — есть ли в базе pgvector. Проверяем лениво и один раз:
+	// на установке без расширения поиск должен работать старым путём,
+	// а не падать на каждом запросе.
+	vecOnce sync.Once
+	vecOK   bool
 }
 
 // NewArchiveSearchHandler создаёт обработчик поиска по смыслу.
@@ -99,7 +107,11 @@ func (h *ArchiveSearchHandler) Search(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Окно поиска: день и, при необходимости, часы внутри него.
+	// Окно поиска.
+	//
+	// date — один день, как было раньше. from_date/to_date задают период
+	// включительно: вопрос «когда была чёрная машина» почти никогда не
+	// укладывается в сутки, а раньше окно шире дня было невозможно.
 	day := strings.TrimSpace(r.URL.Query().Get("date"))
 	if day == "" {
 		day = time.Now().In(localZone()).Format("2006-01-02")
@@ -112,23 +124,48 @@ func (h *ArchiveSearchHandler) Search(w http.ResponseWriter, r *http.Request) {
 
 	windowStart := time.Date(parsedDay.Year(), parsedDay.Month(), parsedDay.Day(), 0, 0, 0, 0, localZone())
 	windowEnd := windowStart.AddDate(0, 0, 1)
-	if raw := strings.TrimSpace(r.URL.Query().Get("from_time")); raw != "" {
-		minutes, ok := parseClockParam(raw)
-		if !ok {
-			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid from_time"})
-			return
+
+	fromDate := strings.TrimSpace(r.URL.Query().Get("from_date"))
+	toDate := strings.TrimSpace(r.URL.Query().Get("to_date"))
+	multiDay := fromDate != "" || toDate != ""
+	if multiDay {
+		if fromDate != "" {
+			parsed, parseErr := time.ParseInLocation("2006-01-02", fromDate, localZone())
+			if parseErr != nil {
+				writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid from_date"})
+				return
+			}
+			windowStart = time.Date(parsed.Year(), parsed.Month(), parsed.Day(), 0, 0, 0, 0, localZone())
 		}
-		windowStart = windowStart.Add(time.Duration(minutes) * time.Minute)
-	}
-	if raw := strings.TrimSpace(r.URL.Query().Get("to_time")); raw != "" {
-		minutes, ok := parseClockParam(raw)
-		if !ok {
-			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid to_time"})
-			return
+		if toDate != "" {
+			parsed, parseErr := time.ParseInLocation("2006-01-02", toDate, localZone())
+			if parseErr != nil {
+				writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid to_date"})
+				return
+			}
+			// Конец периода — начало следующего дня: оператор указывает
+			// дату включительно, а не «до полуночи».
+			windowEnd = time.Date(parsed.Year(), parsed.Month(), parsed.Day(), 0, 0, 0, 0, localZone()).AddDate(0, 0, 1)
 		}
-		if minutes < 24*60 {
-			windowEnd = time.Date(parsedDay.Year(), parsedDay.Month(), parsedDay.Day(), 0, 0, 0, 0, localZone()).
-				Add(time.Duration(minutes) * time.Minute)
+	} else {
+		if raw := strings.TrimSpace(r.URL.Query().Get("from_time")); raw != "" {
+			minutes, ok := parseClockParam(raw)
+			if !ok {
+				writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid from_time"})
+				return
+			}
+			windowStart = windowStart.Add(time.Duration(minutes) * time.Minute)
+		}
+		if raw := strings.TrimSpace(r.URL.Query().Get("to_time")); raw != "" {
+			minutes, ok := parseClockParam(raw)
+			if !ok {
+				writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid to_time"})
+				return
+			}
+			if minutes < 24*60 {
+				windowEnd = time.Date(parsedDay.Year(), parsedDay.Month(), parsedDay.Day(), 0, 0, 0, 0, localZone()).
+					Add(time.Duration(minutes) * time.Minute)
+			}
 		}
 	}
 	if !windowEnd.After(windowStart) {
@@ -136,10 +173,27 @@ func (h *ArchiveSearchHandler) Search(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Ограничение периода. Без него запрос «за всё время» прочитал бы весь
+	// архив и держал бы его в памяти. Три месяца — компромисс: больше
+	// оператор за один раз не просматривает, а индексы это выдерживают.
+	const maxSpan = 92 * 24 * time.Hour
+	if windowEnd.Sub(windowStart) > maxSpan {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "time range is too wide (max 92 days)"})
+		return
+	}
+
 	limit := 40
 	if raw := r.URL.Query().Get("limit"); raw != "" {
 		if parsed, parseErr := strconv.Atoi(raw); parseErr == nil && parsed > 0 && parsed <= 200 {
 			limit = parsed
+		}
+	}
+	// Смещение — для листания найденного: после объединения двух выдач
+	// порядок устойчив, и страницы не «прыгают».
+	offset := 0
+	if raw := r.URL.Query().Get("offset"); raw != "" {
+		if parsed, parseErr := strconv.Atoi(raw); parseErr == nil && parsed >= 0 && parsed <= 2000 {
+			offset = parsed
 		}
 	}
 
@@ -188,13 +242,6 @@ func (h *ArchiveSearchHandler) Search(w http.ResponseWriter, r *http.Request) {
 		modelScale, modelBias = scale, bias
 	}
 
-	candidates, err := h.candidates(r.Context(), windowStart, windowEnd, cameraFilter, model)
-	if err != nil {
-		log.Error().Err(err).Msg("не удалось прочитать векторы событий")
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "query failed"})
-		return
-	}
-
 	// Разбор запроса нужен до сравнения векторов: если оператор назвал цвет,
 	// векторные результаты другого цвета отбрасываются. CLIP на вопрос «какой
 	// цвет» отвечает приблизительно, а metadata — точно.
@@ -214,44 +261,31 @@ func (h *ArchiveSearchHandler) Search(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	vectorHits := make([]SemanticResult, 0, 64)
-	for _, candidate := range candidates {
-		// Названный класс и цвет — жёсткие условия и для векторов: «красная
-		// машина» не должна выдавать красного человека, даже если CLIP
-		// считает кадр похожим.
-		if len(search.Classes) > 0 && !containsValue(search.Classes, candidate.objectClass) {
-			continue
-		}
-		if len(search.Colors) > 0 && !containsValue(search.Colors, candidate.color) {
-			continue
-		}
-		cos := vector.Cosine(queryVector, candidate.vector)
-		score := cos
-		if calibrated {
-			score = float32(sigmoid(modelScale*float64(cos) + modelBias))
-		}
-		if score < minScore {
-			continue
-		}
-		vectorHits = append(vectorHits, SemanticResult{
-			EventID:      candidate.eventID,
-			CameraID:     candidate.cameraID,
-			CameraName:   candidate.cameraName,
-			Timestamp:    candidate.timestamp.In(localZone()).Format(time.RFC3339),
-			ObjectClass:  candidate.objectClass,
-			Color:        candidate.color,
-			Score:        score,
-			SnapshotPath: candidate.snapshotPath,
-		})
+	// Сколько кандидатов просить у векторной выдачи: страница плюс смещение,
+	// с запасом на отсев по порогу. Верхняя граница держит память и время
+	// ответа, когда порог низкий и подходящих событий тысячи.
+	want := offset + limit
+	if want < 60 {
+		want = 60
 	}
-	sort.SliceStable(vectorHits, func(i, j int) bool { return vectorHits[i].Score > vectorHits[j].Score })
+	if want > 500 {
+		want = 500
+	}
+
+	vectorHits, err := h.vectorHits(r.Context(), windowStart, windowEnd, cameraFilter,
+		model, queryVector, search, minScore, calibrated, modelScale, modelBias, want)
+	if err != nil {
+		log.Error().Err(err).Msg("не удалось найти похожие события")
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "query failed"})
+		return
+	}
 
 	// Точная выдача: класс, цвет, номер, имя из справочника. Без неё поиск
 	// теряет самое надёжное: CLIP не умеет отвечать «это точно машина»,
 	// а по классу и цвету ответ однозначный.
 	var lexicalHits []SemanticResult
 	if search.Query != "" {
-		hits, lexErr := h.lexicalCandidates(r.Context(), windowStart, windowEnd, cameraFilter, search, limit)
+		hits, lexErr := h.lexicalCandidates(r.Context(), windowStart, windowEnd, cameraFilter, search, want)
 		if lexErr != nil {
 			// Ошибка точного поиска не должна убирать векторную выдачу.
 			log.Warn().Err(lexErr).Msg("не удалось выполнить поиск по признакам")
@@ -260,13 +294,27 @@ func (h *ArchiveSearchHandler) Search(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	results := fuseResults(vectorHits, lexicalHits, limit)
+	// Слияние без ограничения: total должен показывать, сколько всего
+	// нашлось, а не сколько влезло в страницу. Раньше в total уходила
+	// длина уже обрезанного списка, и интерфейс всегда показывал ≤ limit.
+	all := fuseResults(vectorHits, lexicalHits, 0)
+	total := len(all)
+	results := all
+	if offset > 0 && offset < len(all) {
+		results = all[offset:]
+	} else if offset >= len(all) {
+		results = []SemanticResult{}
+	}
+	if len(results) > limit {
+		results = results[:limit]
+	}
 	h.attachRecordings(r.Context(), results)
 
 	writeJSON(w, http.StatusOK, map[string]any{
 		"query":   query,
 		"model":   model,
-		"total":   len(results),
+		"total":   total,
+		"offset":  offset,
 		"results": results,
 	})
 }
@@ -320,7 +368,7 @@ func fuseResults(vectorHits, lexicalHits []SemanticResult, limit int) []Semantic
 		// При равном весе — более свежее событие выше.
 		return merged[ids[i]].Timestamp > merged[ids[j]].Timestamp
 	})
-	if len(ids) > limit {
+	if limit > 0 && len(ids) > limit {
 		ids = ids[:limit]
 	}
 
@@ -329,6 +377,177 @@ func fuseResults(vectorHits, lexicalHits []SemanticResult, limit int) []Semantic
 		results = append(results, *merged[id])
 	}
 	return results
+}
+
+// pgVectorDims — размерность вектора текущей модели (ViT-B-32).
+//
+// Колонка pgvector объявлена как vector(512). Запрос другой длины база не
+// примет, поэтому для неё остаётся путь сравнения в памяти.
+const pgVectorDims = 512
+
+// vectorHits возвращает векторную выдачу: события, похожие на запрос.
+//
+// Основной путь — pgvector: косинус и сортировка в базе, индекса HNSW
+// хватает на окно в месяцы. Запасной — перебор кандидатов в памяти: так
+// работают установки, ещё не перешедшие на образ с расширением, и поиск
+// не ломается, если индекс не построен.
+func (h *ArchiveSearchHandler) vectorHits(ctx context.Context,
+	from, to time.Time, cameras []uuid.UUID, model string, queryVector []float32,
+	search archiveSearch, minScore float32, calibrated bool, scale, bias float64,
+	want int,
+) ([]SemanticResult, error) {
+	if h.pgVectorReady(ctx) && len(queryVector) == pgVectorDims {
+		hits, err := h.pgVectorHits(ctx, from, to, cameras, model, queryVector,
+			search, minScore, calibrated, scale, bias, want)
+		if err == nil && len(hits) > 0 {
+			return hits, nil
+		}
+		if err != nil {
+			// Отказ pgvector не должен лишать оператора результатов: падение
+			// сводится к более медленному пути, а не к ошибке поиска.
+			log.Warn().Err(err).Msg("поиск через pgvector не удался, перехожу на сравнение в памяти")
+		}
+		// Пустая выдача — не всегда «ничего похожего». Векторы, записанные
+		// до появления pgvector, лежат только в bytea, пока их не перенёс
+		// досчёт. Поэтому проверяем ещё и память: это один запрос, зато
+		// поиск по старой части архива не выглядит пустым.
+	}
+
+	candidates, err := h.candidates(ctx, from, to, cameras, model)
+	if err != nil {
+		return nil, err
+	}
+
+	hits := make([]SemanticResult, 0, 64)
+	for _, candidate := range candidates {
+		// Названный класс и цвет — жёсткие условия и для векторов: «красная
+		// машина» не должна выдавать красного человека, даже если CLIP
+		// считает кадр похожим.
+		if len(search.Classes) > 0 && !containsValue(search.Classes, candidate.objectClass) {
+			continue
+		}
+		if len(search.Colors) > 0 && !containsValue(search.Colors, candidate.color) {
+			continue
+		}
+		cos := vector.Cosine(queryVector, candidate.vector)
+		score := cos
+		if calibrated {
+			score = float32(sigmoid(scale*float64(cos) + bias))
+		}
+		if score < minScore {
+			continue
+		}
+		hits = append(hits, SemanticResult{
+			EventID:      candidate.eventID,
+			CameraID:     candidate.cameraID,
+			CameraName:   candidate.cameraName,
+			Timestamp:    candidate.timestamp.In(localZone()).Format(time.RFC3339),
+			ObjectClass:  candidate.objectClass,
+			Color:        candidate.color,
+			Score:        score,
+			SnapshotPath: candidate.snapshotPath,
+		})
+	}
+	sort.SliceStable(hits, func(i, j int) bool { return hits[i].Score > hits[j].Score })
+	if len(hits) > want {
+		hits = hits[:want]
+	}
+	return hits, nil
+}
+
+// pgVectorHits ищет ближайшие векторы средствами базы.
+//
+// Класс и цвет отсекаются в SQL до ранжирования: это и точнее (CLIP цвет
+// путает), и дешевле — индекс ищет уже внутри подходящего подмножества.
+func (h *ArchiveSearchHandler) pgVectorHits(ctx context.Context,
+	from, to time.Time, cameras []uuid.UUID, model string, queryVector []float32,
+	search archiveSearch, minScore float32, calibrated bool, scale, bias float64,
+	want int,
+) ([]SemanticResult, error) {
+	query := `
+		SELECT e.id, e.camera_id, COALESCE(c.name, ''), e.timestamp,
+		       e.object_class, COALESCE(e.metadata->>'color', ''),
+		       COALESCE(e.snapshot_path, ''),
+		       1 - (em.vec <=> $4::vector) AS cos
+		FROM event_embeddings em
+		JOIN detection_events e ON e.id = em.event_id
+		LEFT JOIN cameras c ON c.id = e.camera_id
+		WHERE e.timestamp >= $1 AND e.timestamp < $2
+		  AND em.model = $3 AND em.vec IS NOT NULL`
+	args := []any{from.UTC(), to.UTC(), model, vector.Format(queryVector)}
+	next := 5
+
+	if cameras != nil {
+		query += fmt.Sprintf(" AND e.camera_id = ANY($%d::uuid[])", next)
+		args = append(args, cameras)
+		next++
+	}
+	if len(search.Classes) > 0 {
+		query += fmt.Sprintf(" AND e.object_class = ANY($%d::text[])", next)
+		args = append(args, search.Classes)
+		next++
+	}
+	if len(search.Colors) > 0 {
+		query += fmt.Sprintf(" AND e.metadata->>'color' = ANY($%d::text[])", next)
+		args = append(args, search.Colors)
+		next++
+	}
+
+	// Порядок по расстоянию: pgvector использует HNSW-индекс только когда
+	// сортировка идёт ровно по оператору <=> без выражений вокруг.
+	query += fmt.Sprintf(" ORDER BY em.vec <=> $4::vector LIMIT %d", want)
+
+	rows, err := h.db.Query(ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	hits := make([]SemanticResult, 0, want)
+	for rows.Next() {
+		var (
+			hit SemanticResult
+			ts  time.Time
+			cos float64
+		)
+		if scanErr := rows.Scan(&hit.EventID, &hit.CameraID, &hit.CameraName, &ts,
+			&hit.ObjectClass, &hit.Color, &hit.SnapshotPath, &cos); scanErr != nil {
+			log.Warn().Err(scanErr).Msg("не удалось прочитать результат pgvector")
+			continue
+		}
+		score := float32(cos)
+		if calibrated {
+			score = float32(sigmoid(scale*cos + bias))
+		}
+		if score < minScore {
+			continue
+		}
+		hit.Timestamp = ts.In(localZone()).Format(time.RFC3339)
+		hit.Score = score
+		hits = append(hits, hit)
+	}
+	return hits, rows.Err()
+}
+
+// pgVectorReady сообщает, есть ли в базе колонка pgvector.
+func (h *ArchiveSearchHandler) pgVectorReady(ctx context.Context) bool {
+	h.vecOnce.Do(func() {
+		var exists bool
+		err := h.db.QueryRow(ctx, `
+			SELECT EXISTS (
+				SELECT 1 FROM information_schema.columns
+				WHERE table_name = 'event_embeddings' AND column_name = 'vec'
+			)`).Scan(&exists)
+		if err != nil {
+			log.Warn().Err(err).Msg("не удалось проверить колонку pgvector")
+			return
+		}
+		h.vecOK = exists
+		if exists {
+			log.Info().Msg("поиск по смыслу использует pgvector")
+		}
+	})
+	return h.vecOK
 }
 
 // semanticCandidate — событие с вектором, ещё без оценки.

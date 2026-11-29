@@ -143,6 +143,101 @@ def run_backfill(db_url: str, embedder, model_label: str, limit: int = 2000,
         time.sleep(pause)
 
 
+# Кэш проверки колонки pgvector. Результат не меняется за время жизни
+# процесса, а запрашивать схему на каждое событие — лишняя работа.
+_vec_supported: bool | None = None
+
+
+def _pgvector_present(cur_conn) -> bool:
+    """Есть ли в базе колонка event_embeddings.vec (расширение pgvector).
+
+    Установка могла ещё не перейти на образ с расширением: тогда вектор
+    пишется только в bytea, и поиск работает сравнением в памяти.
+    """
+    global _vec_supported
+    if _vec_supported is not None:
+        return _vec_supported
+    try:
+        with cur_conn.cursor() as cur:
+            cur.execute(
+                """
+                SELECT EXISTS (
+                    SELECT 1 FROM information_schema.columns
+                    WHERE table_name = 'event_embeddings' AND column_name = 'vec'
+                )
+                """
+            )
+            row = cur.fetchone()
+        _vec_supported = bool(row and row[0])
+    except Exception:  # noqa: BLE001
+        # Не смогли проверить — считаем, что расширения нет: bytea работает
+        # на любой установке, а потерять вектор из-за проверки нельзя.
+        _vec_supported = False
+    return _vec_supported
+
+
+def run_vector_upgrade(db_url: str, limit: int = 2000, pause: float = 0.2) -> None:
+    """Переносит уже посчитанные векторы из bytea в колонку pgvector.
+
+    Зачем отдельный проход. Векторы, записанные до появления pgvector,
+    лежат только в двоичной колонке. Без переноса индекс искал бы лишь
+    новые события, и поиск «за прошлую неделю» находил бы пустоту, хотя
+    архив посчитан. Картинки для этого не нужны — вектор уже есть.
+
+    Ошибки не пробрасываются: перенос необязателен, а детекция важнее.
+    """
+    import struct
+
+    import psycopg2
+
+    try:
+        conn = psycopg2.connect(db_url)
+    except Exception as e:  # noqa: BLE001
+        logger.warning(f"перенос векторов в pgvector не начат: {e}")
+        return
+
+    moved = 0
+    try:
+        while True:
+            try:
+                with conn.cursor() as cur:
+                    if not _pgvector_present(conn):
+                        logger.info("pgvector нет — перенос векторов не нужен")
+                        return
+                    cur.execute(
+                        """
+                        SELECT event_id, vector FROM event_embeddings
+                        WHERE vec IS NULL AND dim = 512 AND length(vector) = 2048
+                        LIMIT %s
+                        """,
+                        (limit,),
+                    )
+                    rows = cur.fetchall()
+
+                if not rows:
+                    break
+
+                for event_id, raw in rows:
+                    values = struct.unpack(f"<{len(raw) // 4}f", bytes(raw))
+                    literal = "[" + ",".join(f"{x:.7g}" for x in values) + "]"
+                    with conn.cursor() as cur:
+                        cur.execute(
+                            "UPDATE event_embeddings SET vec = %s::vector WHERE event_id = %s",
+                            (literal, event_id),
+                        )
+                    moved += 1
+                conn.commit()
+            except Exception as e:  # noqa: BLE001
+                logger.warning(f"перенос векторов прерван: {e}")
+                conn.rollback()
+                return
+
+            logger.info(f"перенос векторов в pgvector: {moved}")
+            time.sleep(pause)
+    finally:
+        conn.close()
+
+
 def _store_vector(cur_conn, event_id, model: str, vector: list[float] | None) -> None:
     """Пишет вектор (или пустой вектор-заглушку) в event_embeddings.
 
@@ -155,16 +250,34 @@ def _store_vector(cur_conn, event_id, model: str, vector: list[float] | None) ->
     import psycopg2.extensions
 
     payload = b"" if vector is None else struct.pack(f"<{len(vector)}f", *vector)
+    # Вектор пишется в обе колонки: pgvector нужен поиску (индекс и косинус
+    # в базе), bytea — установкам без расширения и откату на прежнюю версию.
+    # Если база не переведена на образ pgvector, вставка с vec упадёт —
+    # вставку повторяем без него, чтобы не терять досчитанный вектор.
+    vec_literal = None
+    if vector and len(vector) == 512 and _pgvector_present(cur_conn):
+        vec_literal = "[" + ",".join(f"{x:.7g}" for x in vector) + "]"
+
     try:
         with cur_conn.cursor() as cur:
-            cur.execute(
-                """
-                INSERT INTO event_embeddings (event_id, model, dim, vector)
-                VALUES (%s, %s, %s, %s)
-                ON CONFLICT (event_id, model) DO NOTHING
-                """,
-                (event_id, model, len(vector or []), psycopg2.Binary(payload)),
-            )
+            if vec_literal is not None:
+                cur.execute(
+                    """
+                    INSERT INTO event_embeddings (event_id, model, dim, vector, vec)
+                    VALUES (%s, %s, %s, %s, %s::vector)
+                    ON CONFLICT (event_id, model) DO NOTHING
+                    """,
+                    (event_id, model, len(vector), psycopg2.Binary(payload), vec_literal),
+                )
+            else:
+                cur.execute(
+                    """
+                    INSERT INTO event_embeddings (event_id, model, dim, vector)
+                    VALUES (%s, %s, %s, %s)
+                    ON CONFLICT (event_id, model) DO NOTHING
+                    """,
+                    (event_id, model, len(vector or []), psycopg2.Binary(payload)),
+                )
     except Exception as e:  # noqa: BLE001
         logger.debug(f"не удалось сохранить вектор {event_id}: {e}")
         cur_conn.rollback()

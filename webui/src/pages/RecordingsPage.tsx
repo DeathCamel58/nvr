@@ -260,6 +260,20 @@ export default function RecordingsPage() {
   const [semanticResults, setSemanticResults] = useState<SemanticMatch[]>([])
   const [semanticLoading, setSemanticLoading] = useState(false)
   const [semanticError, setSemanticError] = useState('')
+  // За сколько дней искать. Вопрос «когда была чёрная машина» почти никогда
+  // не укладывается в одни сутки, поэтому в режиме «по смыслу» период
+  // выбирается явно, а не берётся из выбранного дня архива.
+  const [semanticDays, setSemanticDays] = useState(1)
+
+  // Период поиска: последний день включён, отсчёт идёт от выбранной даты.
+  const semanticPeriod = useMemo(() => {
+    const end = selectedDate
+    const start = new Date(`${selectedDate}T00:00:00`)
+    start.setDate(start.getDate() - (semanticDays - 1))
+    const pad = (n: number) => String(n).padStart(2, '0')
+    const from = `${start.getFullYear()}-${pad(start.getMonth() + 1)}-${pad(start.getDate())}`
+    return { from, to: end }
+  }, [selectedDate, semanticDays])
 
   // Границы окна в долях суток (0..1) — приходят с сервера вместе с
   // записями, по ним шкала затемняет исключённое время.
@@ -767,9 +781,15 @@ export default function RecordingsPage() {
     try {
       const res = await archiveAPI.semanticSearch({
         q: text,
-        date: selectedDate,
-        from_time: timeFrom || undefined,
-        to_time: timeTo || undefined,
+        // Для одного дня остаётся date (с точным окном времени), для
+        // периода — from_date/to_date: сервер считает даты включительно.
+        ...(semanticDays > 1
+          ? { from_date: semanticPeriod.from, to_date: semanticPeriod.to }
+          : {
+              date: selectedDate,
+              from_time: timeFrom || undefined,
+              to_time: timeTo || undefined,
+            }),
         cameras: camerasKey || undefined,
       })
       setSemanticResults(res.data.results || [])
@@ -784,7 +804,7 @@ export default function RecordingsPage() {
     } finally {
       setSemanticLoading(false)
     }
-  }, [searchInput, searchMode, selectedDate, timeFrom, timeTo, camerasKey, t])
+  }, [searchInput, searchMode, selectedDate, timeFrom, timeTo, camerasKey, semanticDays, semanticPeriod, t])
 
   /**
    * Поиск событий, похожих на найденное.
@@ -799,9 +819,9 @@ export default function RecordingsPage() {
     try {
       const res = await archiveAPI.semanticSearch({
         similar_to: match.event_id,
-        date: selectedDate,
-        from_time: timeFrom || undefined,
-        to_time: timeTo || undefined,
+        ...(semanticDays > 1
+          ? { from_date: semanticPeriod.from, to_date: semanticPeriod.to }
+          : { date: selectedDate, from_time: timeFrom || undefined, to_time: timeTo || undefined }),
         cameras: camerasKey || undefined,
       })
       // Само событие-образец в выдаче не нужно: оператор уже видел его.
@@ -813,7 +833,7 @@ export default function RecordingsPage() {
     } finally {
       setSemanticLoading(false)
     }
-  }, [selectedDate, timeFrom, timeTo, camerasKey, t])
+  }, [selectedDate, timeFrom, timeTo, camerasKey, semanticDays, semanticPeriod, t])
 
   // Список сохранённых поисков: небольшой, поэтому читаем при открытии
   // страницы, без отдельного экрана настроек.
@@ -1205,6 +1225,22 @@ export default function RecordingsPage() {
             <option value="text">{t('recordingsPage.searchModeText')}</option>
             <option value="semantic">{t('recordingsPage.searchModeSemantic')}</option>
           </select>
+          {/* Период — только для поиска по смыслу: он ищет по всему архиву,
+              а не по выбранному дню, и оператор должен видеть, за какой
+              срок получен ответ. */}
+          {searchMode === 'semantic' && (
+            <select
+              className="input"
+              value={semanticDays}
+              onChange={(e) => setSemanticDays(Number(e.target.value))}
+              title={t('recordingsPage.searchPeriodHint')}
+              style={{ fontSize: 12, padding: '3px 8px', width: 'auto' }}
+            >
+              <option value={1}>{t('recordingsPage.searchPeriodDay')}</option>
+              <option value={7}>{t('recordingsPage.searchPeriodWeek')}</option>
+              <option value={30}>{t('recordingsPage.searchPeriodMonth')}</option>
+            </select>
+          )}
           <input
             className="input"
             value={searchInput}

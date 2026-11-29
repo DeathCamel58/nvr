@@ -2297,11 +2297,15 @@ export const archiveAPI = {
     /** Поиск «похожих»: вектор берётся у указанного события. */
     similar_to?: string
     date?: string
+    /** Период включительно: поиск «когда это было» за несколько дней. */
+    from_date?: string
+    to_date?: string
     from_time?: string
     to_time?: string
     camera_id?: string
     cameras?: string
     limit?: number
+    offset?: number
   }) => api.get<SemanticSearchData>('/archive/search', { params }),
 
   /** Ссылка на снимок найденного события (для превью в результатах). */
