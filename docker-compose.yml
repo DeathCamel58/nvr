@@ -240,6 +240,15 @@ services:
       MINIO_SECRET_KEY: ${MINIO_SECRET_KEY:-minioadmin}
       MINIO_BUCKET: "nvr-recordings"
       NATS_URL: "nats://localhost:4222"
+      # Разбор запросов к архиву языковой моделью (профиль llm). Пустой
+      # адрес — модель не настроена, запрос разбирает словарь, и поиск
+      # работает как раньше. Адрес с /v1: обращение идёт по
+      # OpenAI-совместимому API, поэтому подойдёт и Ollama, и llama.cpp,
+      # и внешний сервер.
+      LLM_BASE_URL: "${AI_LLM_BASE_URL:-}"
+      LLM_MODEL: "${AI_LLM_MODEL:-qwen2.5:3b-instruct}"
+      LLM_API_KEY: "${AI_LLM_API_KEY:-}"
+      LLM_TIMEOUT_SEC: "${AI_LLM_TIMEOUT_SEC:-10}"
       # Медиасервер go2rtc. API — регистрация и проверка потоков, RTSP —
       # откуда берётся звук камер для перекодирования.
       GO2RTC_API: "http://localhost:1984"
@@ -684,6 +693,33 @@ services:
       timeout: 5s
       retries: 3
       start_period: 60s
+  # Языковая модель для разбора запросов к архиву. Отдельный профиль:
+  # на сервере без видеокарты она не обязательна, а на слабом процессоре
+  # отнимала бы ядра у детекции. Включается явно:
+  #   docker compose --profile llm up -d ollama
+  #   docker exec -it nvr-ollama-1 ollama pull qwen2.5:3b-instruct
+  # и затем в .env: AI_LLM_BASE_URL=http://ollama:11434/v1
+  ollama:
+    image: ollama/ollama:latest
+    profiles: ["llm"]
+    restart: unless-stopped
+    logging: *default-logging
+    volumes:
+      # Модели переживают пересоздание контейнера: качать их заново
+      # на каждом обновлении было бы дорого.
+      - ollama_models:/root/.ollama
+    ports:
+      # Только на localhost: у API Ollama нет авторизации, наружу его
+      # выставлять нельзя. Бэкенд обращается по имени сервиса внутри
+      # сети docker, порты ему для этого не нужны.
+      - "127.0.0.1:11434:11434"
+    deploy:
+      resources:
+        # Модель не должна вытеснить детектор из памяти: 3B в квантовании
+        # Q4 занимает около 2 ГБ вместе с контекстом.
+        limits:
+          memory: 8g
+
   proxy:
     image: nginx:1.31.6-alpine
     profiles: ["tls"]
@@ -711,5 +747,7 @@ volumes:
   plate_ocr_cache:
   # Веса CLIP для поиска по архиву «по смыслу» (картинка ↔ текст).
   clip_models:
+  # Модели языкового разбора запросов (Ollama): скачиваются один раз.
+  ollama_models:
   # Локальные снимки и записи (при backend: local в настройках сервера)
   nvr_data:

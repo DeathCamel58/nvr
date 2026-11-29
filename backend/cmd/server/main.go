@@ -23,6 +23,7 @@ import (
 	"github.com/nvr/backend/internal/domain"
 	"github.com/nvr/backend/internal/hostagent"
 	"github.com/nvr/backend/internal/live"
+	"github.com/nvr/backend/internal/llm"
 	"github.com/nvr/backend/internal/monitor"
 	natspkg "github.com/nvr/backend/internal/nats"
 	"github.com/nvr/backend/internal/notify"
@@ -662,6 +663,22 @@ func main() {
 		}
 	}
 
+	// Разбор запросов к архиву языковой моделью. Она живёт отдельным
+	// сервисом с OpenAI-совместимым API (Ollama и подобные): выбор модели
+	// зависит от железа, а контракт один. Пустой адрес — модель не
+	// настроена, поиск разбирает запрос словарём.
+	llmClient := llm.New(llm.Config{
+		BaseURL: cfg.LLMBaseURL,
+		Model:   cfg.LLMModel,
+		APIKey:  cfg.LLMAPIKey,
+		Timeout: time.Duration(cfg.LLMTimeoutSec) * time.Second,
+	})
+	if llmClient != nil {
+		log.Info().Str("model", cfg.LLMModel).Msg("разбор запросов к архиву: языковая модель")
+	} else {
+		log.Info().Msg("разбор запросов к архиву: словарь (модель не настроена)")
+	}
+
 	// Инициализация роутера
 	router := api.NewRouter(api.RouterConfig{
 		CameraSvc:  cameraSvc,
@@ -691,6 +708,7 @@ func main() {
 		DB:               db,
 		// nil допустим: тогда поиск по описанию отвечает «модель недоступна».
 		Embedder:         embedder,
+		LLM:              llmClient,
 		SavedSearchSvc:   savedSearchSvc,
 		Go2rtcAPI:        cfg.Go2rtcAPI,
 		Go2rtcPublicHost: cfg.Go2rtcPublicHost,

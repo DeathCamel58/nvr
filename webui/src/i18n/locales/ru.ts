@@ -2021,6 +2021,10 @@ export default {
     semanticSimilar: 'Похожие',
     semanticSimilarHint: 'Найти другие кадры, похожие на этот',
     semanticLexicalHint: 'Найдено по точным признакам: класс, цвет, номер',
+    semanticColorRelaxed: 'Совпадений по цвету не нашлось — поиск выполнен без учёта цвета.',
+    semanticParsedBy: 'Запрос разобран: {{source}}',
+    semanticParsed_llm: 'языковой моделью',
+    semanticParsed_dictionary: 'словарём классов и цветов',
     matchNotLoaded: 'Эта запись вне выбранного дня или окна времени',
     cameraFallback: 'камера',
 

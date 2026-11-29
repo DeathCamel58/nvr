@@ -29,3 +29,20 @@ services:
             - driver: nvidia
               count: all
               capabilities: [gpu]
+
+  # Языковая модель для разбора запросов к архиву (профиль llm).
+  # Здесь же — только проброс карты: без неё Ollama работает на процессоре
+  # и остаётся доступной, просто медленнее. На сервере с картой она сама
+  # берёт свободную память; детектору нужно оставить место, поэтому
+  # в .env стоит ограничить модель размером 3B–7B.
+  ollama:
+    environment:
+      NVIDIA_VISIBLE_DEVICES: "all"
+      NVIDIA_DRIVER_CAPABILITIES: "compute,utility"
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]

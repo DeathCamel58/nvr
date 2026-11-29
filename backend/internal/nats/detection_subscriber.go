@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"strings"
 	"sync"
 	"time"
 
@@ -429,6 +430,10 @@ func (s *DetectionSubscriber) saveEvent(ctx context.Context, ev *DetectionEvent)
 		return err
 	}
 
+	// Признаки для точного поиска — отдельными строками. Ошибка не должна
+	// терять событие: поиск по признакам дополнительный, а детекция — нет.
+	saveAttributes(ctx, s.db, eventID, ev.Metadata, match.Name)
+
 	// Вектор события для поиска по смыслу. Ошибка здесь не должна терять
 	// событие: поиск по картинке — дополнительная возможность, а не
 	// условие сохранения детекции.
@@ -661,6 +666,57 @@ func nullIfEmpty(s string) any {
 func (s *DetectionSubscriber) Close() {
 	if s.nc != nil {
 		s.nc.Close()
+	}
+}
+
+// attributeNames — признаки, которые поиск умеет фильтровать.
+//
+// Список фиксирован намеренно: имя атрибута — часть схемы поиска, а не
+// произвольный ключ из метаданных. Новый признак добавляется здесь и в
+// разборе запроса, но не появляется сам собой из чужого JSON.
+var attributeNames = []string{"color", "color_top", "color_bottom", "plate_text"}
+
+// saveAttributes сохраняет признаки события для точного поиска по архиву.
+//
+// Уверенность для цвета — доля площади кадра: по ней можно отсечь мелкие
+// объекты, у которых цвет ненадёжен. Для остальных признаков она пустая.
+func saveAttributes(ctx context.Context, db *pgxpool.Pool, eventID uuid.UUID,
+	meta map[string]any, matchedName string) {
+	values := make(map[string]string, len(attributeNames)+1)
+	for _, name := range attributeNames {
+		raw, ok := meta[name]
+		if !ok {
+			continue
+		}
+		text, ok := raw.(string)
+		if !ok || strings.TrimSpace(text) == "" {
+			continue
+		}
+		values[name] = strings.TrimSpace(text)
+	}
+	if matchedName != "" {
+		values["matched_name"] = matchedName
+	}
+	if len(values) == 0 {
+		return
+	}
+
+	names := make([]string, 0, len(values))
+	vals := make([]string, 0, len(values))
+	for name, value := range values {
+		names = append(names, name)
+		vals = append(vals, value)
+	}
+
+	// Один запрос на все пары: атрибутов единицы, а отдельный INSERT на
+	// каждый удвоил бы число обращений к базе на каждом событии.
+	if _, err := db.Exec(ctx, `
+		INSERT INTO event_attributes (event_id, name, value, source)
+		SELECT $1, unnest($2::text[]), unnest($3::text[]), 'detector'
+		ON CONFLICT (event_id, name) DO NOTHING
+	`, eventID, names, vals); err != nil {
+		log.Warn().Err(err).Str("camera_id", eventID.String()[:8]).
+			Msg("не удалось сохранить признаки события")
 	}
 }
 

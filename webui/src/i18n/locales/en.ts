@@ -1989,6 +1989,10 @@ export default {
     semanticSimilar: 'Similar',
     semanticSimilarHint: 'Find other frames similar to this one',
     semanticLexicalHint: 'Matched by exact attributes: class, colour, plate',
+    semanticColorRelaxed: 'No colour matches found — the search ran without the colour filter.',
+    semanticParsedBy: 'Query parsed by {{source}}',
+    semanticParsed_llm: 'the language model',
+    semanticParsed_dictionary: 'the class and colour dictionary',
     matchNotLoaded: 'This recording is outside the selected day or time window',
     cameraFallback: 'camera',
 

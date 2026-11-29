@@ -32,7 +32,7 @@ from plate_format import PlateFormat
 from plate_zone import has_plate_zone, zone_box
 from audio_pipeline import AudioPipeline
 from embeddings import crop_with_padding
-from attributes import dominant_color
+from attributes import dominant_color, dominant_colors_by_parts
 from snapshot_verify import keeps_object, to_fraction
 # Классы событий от движков распознавания лежат в detection_config: этот
 # модуль импортируют и детектор, и тесты без загрузки тяжёлых моделей.
@@ -1030,6 +1030,19 @@ async def main():
                             meta["color"] = color
                             meta["color_hex"] = color_hex
                             meta["area"] = area
+                            ev["metadata"] = meta
+
+                        # Цвет по половинам: у человека это одежда сверху и
+                        # снизу, у машины — крыша и кузов. Без этого «красное
+                        # платье» находилось только когда красного было
+                        # больше половины всего выреза.
+                        top_color, bottom_color = dominant_colors_by_parts(img, ev.get("bbox"))
+                        if top_color or bottom_color:
+                            meta = dict(ev.get("metadata") or {})
+                            if top_color:
+                                meta["color_top"] = top_color
+                            if bottom_color:
+                                meta["color_bottom"] = bottom_color
                             ev["metadata"] = meta
 
                 for ev in events:

@@ -14,6 +14,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/nvr/backend/internal/llm"
 	"github.com/nvr/backend/internal/vector"
 	"github.com/rs/zerolog/log"
 )
@@ -49,6 +50,16 @@ type ArchiveSearchHandler struct {
 	// а не падать на каждом запросе.
 	vecOnce sync.Once
 	vecOK   bool
+
+	// llm — разбор запроса языковой моделью. nil допустим: тогда работает
+	// словарь, и поиск ничем не отличается от прежнего.
+	llm *llm.Client
+}
+
+// WithLLM подключает разбор запросов моделью.
+func (h *ArchiveSearchHandler) WithLLM(client *llm.Client) *ArchiveSearchHandler {
+	h.llm = client
+	return h
 }
 
 // NewArchiveSearchHandler создаёт обработчик поиска по смыслу.
@@ -245,7 +256,9 @@ func (h *ArchiveSearchHandler) Search(w http.ResponseWriter, r *http.Request) {
 	// Разбор запроса нужен до сравнения векторов: если оператор назвал цвет,
 	// векторные результаты другого цвета отбрасываются. CLIP на вопрос «какой
 	// цвет» отвечает приблизительно, а metadata — точно.
-	search := parseArchiveSearch(query)
+	// Если настроена языковая модель, фразу разбирает она: словарь не знает
+	// «клетчатой рубашки» и не отличает «женщину» от «человека».
+	search, parsedBy := h.parseQuery(r.Context(), query)
 
 	// Оценка сходства. Если модель отдала и масштаб, и сдвиг логита, считаем
 	// вероятность: sigmoid(scale*cos + bias). Так обучен SigLIP, и только так
@@ -272,32 +285,52 @@ func (h *ArchiveSearchHandler) Search(w http.ResponseWriter, r *http.Request) {
 		want = 500
 	}
 
-	vectorHits, err := h.vectorHits(r.Context(), windowStart, windowEnd, cameraFilter,
-		model, queryVector, search, minScore, calibrated, modelScale, modelBias, want)
+	// collect собирает объединённую выдачу для одного варианта разбора
+	// запроса. Вынесено в функцию, потому что при пустом результате строгого
+	// цвета поиск повторяется без него.
+	collect := func(parsed archiveSearch) ([]SemanticResult, error) {
+		vectorHits, vecErr := h.vectorHits(r.Context(), windowStart, windowEnd, cameraFilter,
+			model, queryVector, parsed, minScore, calibrated, modelScale, modelBias, want)
+		if vecErr != nil {
+			return nil, vecErr
+		}
+
+		var lexicalHits []SemanticResult
+		if parsed.Query != "" {
+			hits, lexErr := h.lexicalCandidates(r.Context(), windowStart, windowEnd, cameraFilter, parsed, want)
+			if lexErr != nil {
+				// Ошибка точного поиска не должна убирать векторную выдачу.
+				log.Warn().Err(lexErr).Msg("не удалось выполнить поиск по признакам")
+			} else {
+				lexicalHits = hits
+			}
+		}
+		return fuseResults(vectorHits, lexicalHits, 0), nil
+	}
+
+	// Слияние без ограничения: total должен показывать, сколько всего
+	// нашлось, а не сколько влезло в страницу. Раньше в total уходила
+	// длина уже обрезанного списка, и интерфейс всегда показывал ≤ limit.
+	all, err := collect(search)
 	if err != nil {
 		log.Error().Err(err).Msg("не удалось найти похожие события")
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "query failed"})
 		return
 	}
 
-	// Точная выдача: класс, цвет, номер, имя из справочника. Без неё поиск
-	// теряет самое надёжное: CLIP не умеет отвечать «это точно машина»,
-	// а по классу и цвету ответ однозначный.
-	var lexicalHits []SemanticResult
-	if search.Query != "" {
-		hits, lexErr := h.lexicalCandidates(r.Context(), windowStart, windowEnd, cameraFilter, search, want)
-		if lexErr != nil {
-			// Ошибка точного поиска не должна убирать векторную выдачу.
-			log.Warn().Err(lexErr).Msg("не удалось выполнить поиск по признакам")
-		} else {
-			lexicalHits = hits
+	// Цвет назван, а совпадений нет: повторяем без него и сообщаем об этом.
+	// Причина в том, что цвет считается по вырезу, а не по одежде, и на
+	// ночных кадрах его нет вовсе. Молча вернуть пустоту здесь хуже, чем
+	// показать похожие кадры с пометкой «цвет не совпал».
+	colorRelaxed := false
+	if len(all) == 0 && len(search.Colors) > 0 {
+		relaxed := search
+		relaxed.Colors = nil
+		if relaxedAll, relaxedErr := collect(relaxed); relaxedErr == nil && len(relaxedAll) > 0 {
+			all = relaxedAll
+			colorRelaxed = true
 		}
 	}
-
-	// Слияние без ограничения: total должен показывать, сколько всего
-	// нашлось, а не сколько влезло в страницу. Раньше в total уходила
-	// длина уже обрезанного списка, и интерфейс всегда показывал ≤ limit.
-	all := fuseResults(vectorHits, lexicalHits, 0)
 	total := len(all)
 	results := all
 	if offset > 0 && offset < len(all) {
@@ -311,12 +344,89 @@ func (h *ArchiveSearchHandler) Search(w http.ResponseWriter, r *http.Request) {
 	h.attachRecordings(r.Context(), results)
 
 	writeJSON(w, http.StatusOK, map[string]any{
-		"query":   query,
-		"model":   model,
-		"total":   total,
-		"offset":  offset,
-		"results": results,
+		"query":         query,
+		"model":         model,
+		"total":         total,
+		"offset":        offset,
+		"color_relaxed": colorRelaxed,
+		"parsed_by":     parsedBy,
+		"results":       results,
 	})
+}
+
+// archiveObjectClasses — классы объектов, которые понимает детектор.
+//
+// Список без plate и face: это типы событий, а не объекты на кадре.
+// Используется для проверки ответа модели: она не должна придумывать
+// «велосипедиста» или «фургон с надписью», которых в базе нет.
+var archiveObjectClasses = []string{
+	"person", "car", "truck", "bus", "motorcycle", "bicycle", "cat", "dog", "bird",
+}
+
+// archiveColorNames возвращает допустимые имена цветов из словаря.
+func archiveColorNames() []string {
+	names := make([]string, 0, len(archiveColorWords))
+	for _, color := range archiveColorWords {
+		names = append(names, color.name)
+	}
+	return names
+}
+
+// normalizeVocab оставляет только допустимые значения, приводит их к
+// нижнему регистру и убирает повторы.
+func normalizeVocab(values, allowed []string) []string {
+	known := make(map[string]bool, len(allowed))
+	for _, value := range allowed {
+		known[value] = true
+	}
+	out := make([]string, 0, len(values))
+	seen := make(map[string]bool, len(values))
+	for _, value := range values {
+		value = strings.ToLower(strings.TrimSpace(value))
+		if !known[value] || seen[value] {
+			continue
+		}
+		seen[value] = true
+		out = append(out, value)
+	}
+	return out
+}
+
+// parseQuery разбирает запрос моделью, если она настроена.
+//
+// Возвращает разобранный запрос и источник разбора: llm или dictionary.
+// Источник нужен интерфейсу, чтобы честно показать, как понят запрос, и
+// нам — чтобы видеть в журнале, когда модель отвечает мусором.
+func (h *ArchiveSearchHandler) parseQuery(ctx context.Context, query string) (archiveSearch, string) {
+	byDictionary := parseArchiveSearch(query)
+	if !h.llm.Enabled() || strings.TrimSpace(query) == "" {
+		return byDictionary, "dictionary"
+	}
+
+	parsed, err := h.llm.ParseQuery(ctx, query)
+	if err != nil {
+		// Модель — ускоритель, а не условие работы: поиск продолжается
+		// по словарю.
+		log.Warn().Err(err).Str("query", query).Msg("модель не разобрала запрос, работает словарь")
+		return byDictionary, "dictionary"
+	}
+
+	classes := normalizeVocab(parsed.Classes, archiveObjectClasses)
+	colors := normalizeVocab(parsed.Colors, archiveColorNames())
+	if len(classes) == 0 && len(colors) == 0 {
+		// Модель не добавила ничего, чего не нашёл словарь: не выдаём
+		// словарь за работу модели.
+		return byDictionary, "dictionary"
+	}
+
+	merged := byDictionary
+	if len(classes) > 0 {
+		merged.Classes = classes
+	}
+	if len(colors) > 0 {
+		merged.Colors = colors
+	}
+	return merged, "llm"
 }
 
 // fuseResults объединяет векторную и точную выдачу.
@@ -488,7 +598,7 @@ func (h *ArchiveSearchHandler) pgVectorHits(ctx context.Context,
 		next++
 	}
 	if len(search.Colors) > 0 {
-		query += fmt.Sprintf(" AND e.metadata->>'color' = ANY($%d::text[])", next)
+		query += " AND " + colorMatchCondition("e.", next)
 		args = append(args, search.Colors)
 		next++
 	}

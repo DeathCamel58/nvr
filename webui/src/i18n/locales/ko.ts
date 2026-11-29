@@ -1851,6 +1851,10 @@ export default {
     savedSearchTriggered: '작동: {{count}}',
     semanticTitle: '설명으로 찾은 결과',
     semanticEmpty: '유사한 장면이 없습니다 — 다른 설명을 시도하세요',
+    semanticColorRelaxed: '색상 일치가 없어 색상 필터 없이 검색했습니다.',
+    semanticParsedBy: '쿼리 분석: {{source}}',
+    semanticParsed_llm: '언어 모델',
+    semanticParsed_dictionary: '클래스·색상 사전',
     semanticUnavailable:
       '의미 검색 모델을 사용할 수 없습니다: 아직 로딩 중이거나 AI 감지가 꺼져 있습니다',
     semanticFailed: '의미 검색에 실패했습니다',

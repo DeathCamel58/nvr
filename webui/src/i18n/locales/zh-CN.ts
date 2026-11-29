@@ -1825,6 +1825,10 @@ export default {
     semanticSimilar: '相似',
     semanticSimilarHint: '查找与此画面相似的其他画面',
     semanticLexicalHint: '按精确属性匹配：类别、颜色、车牌',
+    semanticColorRelaxed: '没有颜色匹配——已忽略颜色筛选。',
+    semanticParsedBy: '查询解析：{{source}}',
+    semanticParsed_llm: '语言模型',
+    semanticParsed_dictionary: '类别与颜色词典',
     matchNotLoaded: '该录像不在所选日期或时间范围内',
     cameraFallback: '摄像机',
 

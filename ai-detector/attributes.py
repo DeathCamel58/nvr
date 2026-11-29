@@ -79,6 +79,35 @@ def name_for_hue(hue: int, saturation: int, value: int) -> str:
     return "grey"
 
 
+def dominant_colors_by_parts(image, bbox=None) -> tuple[str | None, str | None]:
+    """Цвет верхней и нижней половины объекта.
+
+    Зачем делить. Цвет всего выреза у человека — смесь одежды, кожи и фона:
+    «женщина в красном платье» находилась случайно. Верхняя часть — одежда
+    на груди, нижняя — брюки или юбка, и красный верх отделяется от тёмного
+    низа. Для машин верх — крыша и стёкла, низ — кузов.
+
+    Возвращает (верх, низ); None означает, что признак не определился.
+    """
+    if image is None or not bbox:
+        return None, None
+
+    x, y = float(bbox.get("x", 0)), float(bbox.get("y", 0))
+    w, h = float(bbox.get("w", 0)), float(bbox.get("h", 0))
+    if w < 8 or h < 16:
+        # Слишком мелко: половины по 4 px — это цвет фона, а не объекта.
+        return None, None
+
+    # Верх берём чуть больше половины: у человека торс занимает больше
+    # места, чем ноги, и граница по центру резала бы одежду пополам.
+    top = {"x": x, "y": y, "w": w, "h": h * 0.55}
+    bottom = {"x": x, "y": y + h * 0.5, "w": w, "h": h * 0.5}
+
+    top_color, _, _ = dominant_color(image, top)
+    bottom_color, _, _ = dominant_color(image, bottom)
+    return top_color, bottom_color
+
+
 def dominant_color(image, bbox=None) -> tuple[str | None, str | None, float]:
     """Возвращает (название цвета, hex, доля площади кадра).
 

@@ -52,7 +52,18 @@ var archiveSynonyms = []struct {
 	{[]string{"автобус", "bus"}, "bus"},
 	{[]string{"мотоцикл", "motorbike", "motorcycle"}, "motorcycle"},
 	{[]string{"велосипед", "bicycle", "bike"}, "bicycle"},
-	{[]string{"человек", "люд", "прохож", "person", "people"}, "person"},
+	// Люди: пол и возраст детектор не различает — все они класс person,
+	// но оператор пишет «женщина», «мужчина», «ребёнок», и без этих стемов
+	// запрос не получал фильтра по классу вовсе.
+	{[]string{"человек", "люд", "прохож", "person", "people",
+		"женщин", "мужчин", "девушк", "парн", "ребен", "ребён",
+		"дет", "подрост", "man", "woman", "child"}, "person"},
+	// Одежда и снаряжение: их носит человек, поэтому «красное платье» без
+	// слова «человек» всё равно должно искать person. Само название одежды
+	// детектор не сохраняет — его уточняет CLIP на стороне векторов.
+	{[]string{"плать", "куртк", "рубашк", "кофт", "футболк", "костюм",
+		"жилет", "каск", "шляп", "шапк", "юбк", "шорт", "брюк",
+		"джинс", "пальто", "пуховик", "кроссов", "ботин", "обув"}, "person"},
 	{[]string{"кот", "кошк", "cat"}, "cat"},
 	{[]string{"собак", "пёс", "пес", "dog"}, "dog"},
 	{[]string{"птиц", "bird"}, "bird"},
@@ -159,7 +170,12 @@ func (s archiveSearch) where(alias string, nextArg int) (string, []any) {
 	colorPlaceholder := -1
 	if len(s.Colors) > 0 {
 		colorPlaceholder = nextArg
-		anyParts = append(anyParts, alias+"metadata->>'color' = ANY($"+strconv.Itoa(nextArg)+")")
+		// Цвет попадает в общий OR только когда класс не назван. Иначе
+		// «фиолетовая машина» находила бы фиолетового человека: цвет в OR
+		// сам по себе удовлетворял первую часть условия.
+		if len(s.Classes) == 0 {
+			anyParts = append(anyParts, colorMatchCondition(alias, nextArg))
+		}
 		args = append(args, s.Colors)
 		nextArg++
 	}
@@ -183,10 +199,25 @@ func (s archiveSearch) where(alias string, nextArg int) (string, []any) {
 	// без класса остаётся в общем OR, иначе запрос «красная» не нашёл бы
 	// ничего: слова «красная» в metadata.color нет, там лежит «red».
 	if classPlaceholder >= 0 && colorPlaceholder >= 0 {
-		condition += " AND " + alias + "metadata->>'color' = $" + strconv.Itoa(colorPlaceholder)
+		condition += " AND " + colorMatchCondition(alias, colorPlaceholder)
 	}
 
 	return " AND " + condition, args
+}
+
+// colorMatchCondition собирает условие «цвет совпал» по всем источникам.
+//
+// Цвет хранится в двух местах: metadata.color — общий доминирующий цвет
+// выреза, и event_attributes — цвет верхней и нижней половины объекта.
+// Без второго «красное платье» находилось только когда красного было
+// больше половины всего выреза: тёмные брюки и фон перебивали платье.
+// alias — префикс колонок ("e." или ""), placeholder — номер аргумента.
+func colorMatchCondition(alias string, placeholder int) string {
+	ref := "$" + strconv.Itoa(placeholder) + "::text[]"
+	return "(" + alias + "metadata->>'color' = ANY(" + ref + ")" +
+		" OR EXISTS (SELECT 1 FROM event_attributes ca WHERE ca.event_id = " +
+		alias + "id AND ca.name IN ('color', 'color_top', 'color_bottom')" +
+		" AND ca.value = ANY(" + ref + ")))"
 }
 
 // normalizeArchiveText приводит текст к виду, удобному для разбора:

@@ -260,6 +260,10 @@ export default function RecordingsPage() {
   const [semanticResults, setSemanticResults] = useState<SemanticMatch[]>([])
   const [semanticLoading, setSemanticLoading] = useState(false)
   const [semanticError, setSemanticError] = useState('')
+  // Сервер искал без учёта цвета: совпадений по нему не нашлось.
+  const [semanticColorRelaxed, setSemanticColorRelaxed] = useState(false)
+  // Кто разобрал фразу: модель или словарь.
+  const [semanticParsedBy, setSemanticParsedBy] = useState<'llm' | 'dictionary' | ''>('')
   // За сколько дней искать. Вопрос «когда была чёрная машина» почти никогда
   // не укладывается в одни сутки, поэтому в режиме «по смыслу» период
   // выбирается явно, а не берётся из выбранного дня архива.
@@ -793,6 +797,8 @@ export default function RecordingsPage() {
         cameras: camerasKey || undefined,
       })
       setSemanticResults(res.data.results || [])
+      setSemanticColorRelaxed(Boolean(res.data.color_relaxed))
+      setSemanticParsedBy(res.data.parsed_by ?? '')
     } catch (err) {
       const status = (err as { response?: { status?: number } })?.response?.status
       setSemanticResults([])
@@ -826,6 +832,7 @@ export default function RecordingsPage() {
       })
       // Само событие-образец в выдаче не нужно: оператор уже видел его.
       setSemanticResults((res.data.results || []).filter((item) => item.event_id !== match.event_id))
+      setSemanticColorRelaxed(false)
       setSearchInput(`${match.object_class}${match.color ? ` · ${match.color}` : ''}`)
     } catch {
       setSemanticResults([])
@@ -1411,6 +1418,20 @@ export default function RecordingsPage() {
               {t('recordingsPage.foundEvents', { count: semanticResults.length })}
             </span>
           </div>
+
+          {semanticColorRelaxed && (
+            <div style={{ fontSize: 12, color: 'var(--text-secondary)', marginBottom: 8 }}>
+              {t('recordingsPage.semanticColorRelaxed')}
+            </div>
+          )}
+
+          {semanticParsedBy !== '' && (
+            <div style={{ fontSize: 12, color: 'var(--text-secondary)', marginBottom: 8 }}>
+              {t('recordingsPage.semanticParsedBy', {
+                source: t(`recordingsPage.semanticParsed_${semanticParsedBy}`),
+              })}
+            </div>
+          )}
 
           {semanticError !== '' && (
             <div style={{ fontSize: 13, color: 'var(--danger, #ff453a)' }}>{semanticError}</div>

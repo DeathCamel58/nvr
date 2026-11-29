@@ -1,0 +1,209 @@
+// Package llm — разбор запроса оператора языковой моделью.
+//
+// Модель не входит в этот код и не запускается вместе с бэкендом: она живёт
+// отдельным сервисом с OpenAI-совместимым API (Ollama, llama.cpp, vLLM).
+// Причина в железе: на сервере с видеокартой можно взять модель крупнее,
+// на слабом процессоре — маленькую, а контракт обращения один.
+//
+// Задача модели узкая — превратить фразу «женщина в красном платье у
+// калитки» в набор классов и цветов, которые понимает поиск. Всё остальное
+// (векторы, точные признаки) делает обычный код: если модель недоступна или
+// ответила мусором, поиск работает по словарю, а не ломается.
+package llm
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"strings"
+	"time"
+)
+
+// Config — настройки подключения к OpenAI-совместимому серверу.
+type Config struct {
+	// BaseURL — адрес вида http://ollama:11434/v1. Пусто — разбор
+	// запросов моделью выключен.
+	BaseURL string
+	// Model — имя модели на этом сервере (например qwen2.5:3b-instruct).
+	Model string
+	// APIKey — ключ, если сервер его требует. У локальной Ollama его нет.
+	APIKey string
+	// Timeout ограничивает ожидание ответа: поиск в архиве не должен
+	// зависать на минуту, если модель загружается.
+	Timeout time.Duration
+}
+
+// Client обращается к модели.
+type Client struct {
+	cfg  Config
+	http *http.Client
+}
+
+// Parsed — то, что модель вытащила из фразы.
+//
+// Классы и цвета приходят по-английски: так они записаны в базе, и так их
+// понимает CLIP. Ключевые слова — значимые слова запроса без служебных.
+type Parsed struct {
+	Classes  []string `json:"classes"`
+	Colors   []string `json:"colors"`
+	Keywords []string `json:"keywords"`
+}
+
+// New собирает клиент. Пустой BaseURL означает «модели нет» — вернётся nil,
+// и вызывающий код обязан это учитывать.
+func New(cfg Config) *Client {
+	if strings.TrimSpace(cfg.BaseURL) == "" {
+		return nil
+	}
+	if cfg.Timeout <= 0 {
+		cfg.Timeout = 10 * time.Second
+	}
+	if cfg.Model == "" {
+		cfg.Model = "qwen2.5:3b-instruct"
+	}
+	return &Client{cfg: cfg, http: &http.Client{Timeout: cfg.Timeout}}
+}
+
+// Enabled сообщает, настроен ли разбор запросов моделью.
+func (c *Client) Enabled() bool { return c != nil }
+
+// prompt собирает задание модели.
+//
+// Список допустимых значений дан явно: модель не должна придумывать
+// «велосипедиста» или «тёмно-бордовый», которых в базе нет. Ответ просим
+// строго JSON, без пояснений — иначе разбирать его придётся регулярками.
+func prompt(query string) string {
+	return `Ты помогаешь искать события в архиве видеонаблюдения.
+Разбери запрос оператора и верни ТОЛЬКО JSON без пояснений и без markdown.
+Поля:
+  "classes" — классы объектов из списка: person, car, truck, bus, motorcycle, bicycle, cat, dog, bird;
+  "colors" — цвета из списка: red, orange, yellow, green, cyan, blue, purple, pink, brown, white, grey, black;
+  "keywords" — значимые слова запроса, которых нет в первых двух полях (например "калитка", "двор").
+Правила:
+  - если признак не назван, верни пустой массив;
+  - женщина, мужчина, ребёнок, человек — это person;
+  - одежда (платье, куртка, каска) — тоже person;
+  - цвет одежды относи к colors;
+  - ничего не придумывай сверх списков.
+Запрос: ` + strconvQuote(query)
+}
+
+// strconvQuote оборачивает строку в кавычки с экранированием: запрос
+// приходит от оператора, и кавычка внутри не должна ломать задание.
+func strconvQuote(s string) string {
+	raw, _ := json.Marshal(s)
+	return string(raw)
+}
+
+// chatRequest — тело запроса к OpenAI-совместимому API.
+type chatRequest struct {
+	Model       string        `json:"model"`
+	Messages    []chatMessage `json:"messages"`
+	Temperature float64       `json:"temperature"`
+	// Stream выключен: ответ нужен целиком и сразу.
+	Stream bool `json:"stream"`
+}
+
+type chatMessage struct {
+	Role    string `json:"role"`
+	Content string `json:"content"`
+}
+
+type chatResponse struct {
+	Choices []struct {
+		Message struct {
+			Content string `json:"content"`
+		} `json:"message"`
+	} `json:"choices"`
+	Error *struct {
+		Message string `json:"message"`
+	} `json:"error"`
+}
+
+// ParseQuery просит модель разобрать фразу.
+//
+// Ошибка означает «модель недоступна или ответила не по формату»; в этом
+// случае вызывающий код обязан перейти на словарь, а не отвечать оператору
+// ошибкой.
+func (c *Client) ParseQuery(ctx context.Context, query string) (*Parsed, error) {
+	if strings.TrimSpace(query) == "" {
+		return &Parsed{}, nil
+	}
+
+	body, err := json.Marshal(chatRequest{
+		Model: c.cfg.Model,
+		Messages: []chatMessage{
+			{Role: "user", Content: prompt(query)},
+		},
+		// Ноль — детерминированный ответ: разбор запроса не место
+		// для творчества.
+		Temperature: 0,
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	url := strings.TrimRight(c.cfg.BaseURL, "/") + "/chat/completions"
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(body))
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	if c.cfg.APIKey != "" {
+		req.Header.Set("Authorization", "Bearer "+c.cfg.APIKey)
+	}
+
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+
+	// Ограничиваем чтение: ответ модели — это сотни байт, а не мегабайты.
+	data, err := io.ReadAll(io.LimitReader(resp.Body, 64*1024))
+	if err != nil {
+		return nil, err
+	}
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("модель ответила %d: %s", resp.StatusCode, strings.TrimSpace(string(data)))
+	}
+
+	var reply chatResponse
+	if err := json.Unmarshal(data, &reply); err != nil {
+		return nil, fmt.Errorf("некорректный ответ модели: %w", err)
+	}
+	if reply.Error != nil && reply.Error.Message != "" {
+		return nil, fmt.Errorf("модель вернула ошибку: %s", reply.Error.Message)
+	}
+	if len(reply.Choices) == 0 {
+		return nil, fmt.Errorf("модель не вернула ответ")
+	}
+
+	parsed, err := parseContent(reply.Choices[0].Message.Content)
+	if err != nil {
+		return nil, err
+	}
+	return parsed, nil
+}
+
+// parseContent вытаскивает JSON из ответа модели.
+//
+// Модели любят обернуть JSON в markdown или добавить пояснение до/после.
+// Поэтому берём первую «{» и последнюю «}»: это надёжнее, чем просить
+// «только JSON» и надеяться.
+func parseContent(content string) (*Parsed, error) {
+	start := strings.Index(content, "{")
+	end := strings.LastIndex(content, "}")
+	if start < 0 || end <= start {
+		return nil, fmt.Errorf("в ответе модели нет JSON")
+	}
+
+	var parsed Parsed
+	if err := json.Unmarshal([]byte(content[start:end+1]), &parsed); err != nil {
+		return nil, fmt.Errorf("не удалось разобрать JSON модели: %w", err)
+	}
+	return &parsed, nil
+}

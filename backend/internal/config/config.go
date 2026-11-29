@@ -16,6 +16,15 @@ type Config struct {
 	LogFormat   string
 	WGInterface string
 	NatsURL     string
+	// LLMBaseURL — адрес OpenAI-совместимого сервера (Ollama, llama.cpp,
+	// vLLM) для разбора запросов к архиву. Пусто — модель не настроена,
+	// запрос разбирает словарь, и поиск работает без неё.
+	LLMBaseURL string
+	LLMModel   string
+	LLMAPIKey  string
+	// LLMTimeoutSec — сколько ждать ответа модели. Поиск не должен
+	// зависать, пока модель загружается.
+	LLMTimeoutSec int
 	// Go2rtcAPI — адрес API медиасервера go2rtc (регистрация потоков,
 	// список, статус). Со схемой: запросы идут через net/http.
 	Go2rtcAPI string
@@ -137,6 +146,13 @@ func Load() (*Config, error) {
 		LogFormat:   envStr("LOG_FORMAT", "console"),
 		WGInterface: envStr("WG_INTERFACE", ""),
 		NatsURL:     envStr("NATS_URL", "nats://localhost:4222"),
+		// Разбор запросов к архиву языковой моделью. По умолчанию выключен:
+		// сервер без видеокарты обходится словарём и не тратит процессор
+		// на модель, которая нужна только поиску.
+		LLMBaseURL:    envStr("LLM_BASE_URL", ""),
+		LLMModel:      envStr("LLM_MODEL", "qwen2.5:3b-instruct"),
+		LLMAPIKey:     envStr("LLM_API_KEY", ""),
+		LLMTimeoutSec: envInt("LLM_TIMEOUT_SEC", 10),
 		// Медиасервер: go2rtc вместо go2rtc (см. plans/go2rtc-migration.md).
 		//
 		// API и RTSP — два разных порта: по API бэкенд регистрирует потоки,

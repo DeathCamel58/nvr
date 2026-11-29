@@ -14,6 +14,7 @@ import (
 	mw "github.com/nvr/backend/internal/api/middleware"
 	"github.com/nvr/backend/internal/hostagent"
 	"github.com/nvr/backend/internal/live"
+	"github.com/nvr/backend/internal/llm"
 	"github.com/nvr/backend/internal/notify"
 	miniorepo "github.com/nvr/backend/internal/repository/minio"
 	"github.com/nvr/backend/internal/repository/postgres"
@@ -84,6 +85,8 @@ type RouterConfig struct {
 	// nil означает, что модель недоступна: поиск по картинке выключен,
 	// а остальной архив работает как раньше.
 	Embedder handlers.TextEmbedder
+	// LLM — разбор запроса оператора языковой моделью. nil — словарь.
+	LLM *llm.Client
 	// SavedSearchSvc — сохранённые поиски и уведомления о совпадениях.
 	SavedSearchSvc *service.SavedSearchService
 	// AudioSvc обеспечивает звук с камер (транскодирование G.711 → AAC)
@@ -263,7 +266,7 @@ func NewRouter(cfg RouterConfig) *chi.Mux {
 	recH := handlers.NewRecordingHandler(cfg.DB, cfg.VideoRepo, cfg.StorageSvc)
 	snapH := handlers.NewSnapshotHandler(cfg.DB, cfg.StorageSvc)
 	// Поиск по архиву «по смыслу»: векторы событий плюс модель детектора.
-	archiveH := handlers.NewArchiveSearchHandler(cfg.DB, cfg.Embedder)
+	archiveH := handlers.NewArchiveSearchHandler(cfg.DB, cfg.Embedder).WithLLM(cfg.LLM)
 	// Сохранённые поиски: критерии и уведомления о совпадениях.
 	savedH := handlers.NewSavedSearchHandler(cfg.SavedSearchSvc)
 
@@ -341,9 +344,9 @@ func NewRouter(cfg RouterConfig) *chi.Mux {
 	// бэкенд только передаёт ей команды и показывает результат.
 	hostH := handlers.NewHostHandler(cfg.HostAgent)
 
-        // Время сервера для метки на видео. Клиенты запрашивают его один раз
-        // и дальше тикают по смещению своих часов, не дёргая API ежесекундно.
-        clockH := handlers.NewClockHandler()
+	// Время сервера для метки на видео. Клиенты запрашивают его один раз
+	// и дальше тикают по смещению своих часов, не дёргая API ежесекундно.
+	clockH := handlers.NewClockHandler()
 	// установки живут на разных площадках. Сохранённые в интерфейсе
 	// адрес, ветка и токен имеют приоритет над значениями .env.
 	updatesH := handlers.NewUpdatesHandler(

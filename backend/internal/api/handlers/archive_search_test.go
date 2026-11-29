@@ -1,6 +1,7 @@
 package handlers
 
 import (
+	"strings"
 	"testing"
 )
 
@@ -76,6 +77,30 @@ func TestParseArchiveSearch(t *testing.T) {
 			colors:   []string{"black"},
 			keywords: []string{},
 		},
+		{
+			// Слово «женщина» раньше не давало класса вовсе:
+			// в словаре были только «человек» и «люди».
+			name:     "женщина — это person",
+			query:    "женщина",
+			classes:  []string{"person"},
+			keywords: []string{},
+		},
+		{
+			// Одежда тоже ведёт к person: детектор различает
+			// только класс, а название одежды уточняет CLIP.
+			name:     "красное платье без слова человек",
+			query:    "красное платье",
+			classes:  []string{"person"},
+			colors:   []string{"red"},
+			keywords: []string{},
+		},
+		{
+			name:     "женщина в красном платье",
+			query:    "женщина в красном платье",
+			classes:  []string{"person"},
+			colors:   []string{"red"},
+			keywords: []string{"в"},
+		},
 	}
 
 	for _, testCase := range cases {
@@ -105,6 +130,33 @@ func TestParseArchiveSearch(t *testing.T) {
 				t.Errorf("colors = %v, ожидалось %v", parsed.Colors, testCase.colors)
 			}
 		})
+	}
+}
+
+func TestWhereColorCondition(t *testing.T) {
+	// Условие цвета собирается из двух источников (metadata и признаки),
+	// и несбалансированные скобки здесь означали бы ошибку SQL на каждом
+	// поиске по цвету — именно так и случилось при первом заходе.
+	parsed := parseArchiveSearch("красная машина")
+	condition, args := parsed.where("e.", 3)
+
+	if condition == "" {
+		t.Fatal("условие пустое")
+	}
+	if !strings.Contains(condition, "event_attributes") {
+		t.Errorf("в условии нет поиска по признакам: %s", condition)
+	}
+	if strings.Count(condition, "(") != strings.Count(condition, ")") {
+		t.Errorf("несбалансированные скобки: %s", condition)
+	}
+	// Класс и цвет вместе: цвет обязателен и не входит в общий OR, иначе
+	// «фиолетовая машина» находила бы фиолетового человека.
+	if !strings.Contains(condition, " AND ") {
+		t.Errorf("цвет должен быть обязательным условием: %s", condition)
+	}
+	// Класс, цвет и шаблон текста.
+	if len(args) != 3 {
+		t.Errorf("аргументов %d, ожидалось 3", len(args))
 	}
 }
 
