@@ -163,12 +163,23 @@ func (c *Client) save(eventID uuid.UUID, cameraID, text string) {
 
 	// Камера в событии обязательна: по ней поток отсеивает чужие камеры,
 	// и без неё описание ушло бы всем, кому разрешён журнал.
-	if c.publisher != nil && tag.RowsAffected() > 0 {
-		c.publisher.Publish(live.Event{
-			Type:     "caption",
-			EventID:  eventID.String(),
-			CameraID: cameraID,
-			Caption:  text,
-		})
+	if tag.RowsAffected() > 0 {
+		c.notify(eventID, cameraID, text)
 	}
+}
+
+// notify сообщает клиентам о готовой подписи.
+//
+// Отдельным методом, а не строкой в save: без базы этот путь иначе не
+// проверить, а именно он решает, увидит ли оператор описание сразу.
+func (c *Client) notify(eventID uuid.UUID, cameraID, text string) {
+	if c == nil || c.publisher == nil {
+		return
+	}
+	c.publisher.Publish(live.Event{
+		Type:     "caption",
+		EventID:  eventID.String(),
+		CameraID: cameraID,
+		Caption:  text,
+	})
 }

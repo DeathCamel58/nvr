@@ -1,0 +1,56 @@
+package caption
+
+import (
+	"testing"
+
+	"github.com/google/uuid"
+	"github.com/nvr/backend/internal/live"
+)
+
+// recorder — подписка на шину событий для проверки публикации.
+type recorder struct {
+	events []live.Event
+}
+
+func (r *recorder) Publish(ev live.Event) {
+	r.events = append(r.events, ev)
+}
+
+// Готовая подпись уходит в поток отдельным событием caption: клиент ищет
+// по event_id уже показанную карточку тревоги, поэтому без идентификатора
+// и камеры событие бесполезно — чужие камеры поток отсеивает по camera_id.
+func TestNotifyPublishesCaptionEvent(t *testing.T) {
+	rec := &recorder{}
+	client := &Client{}
+	client.WithPublisher(rec)
+
+	eventID := uuid.New()
+	client.notify(eventID, "cam-1", "женщина в красном платье у калитки")
+
+	if len(rec.events) != 1 {
+		t.Fatalf("опубликовано событий: %d, ожидалось 1", len(rec.events))
+	}
+	ev := rec.events[0]
+	if ev.Type != "caption" {
+		t.Errorf("тип события: %q, ожидался caption", ev.Type)
+	}
+	if ev.EventID != eventID.String() {
+		t.Errorf("event_id: %q, ожидался %q", ev.EventID, eventID.String())
+	}
+	if ev.CameraID != "cam-1" {
+		t.Errorf("camera_id: %q, ожидался cam-1", ev.CameraID)
+	}
+	if ev.Caption == "" {
+		t.Error("подпись не попала в событие")
+	}
+}
+
+// Клиент без шины и nil-клиент не должны падать: подписи могут быть
+// включены ради архива, без потока событий.
+func TestNotifyWithoutPublisher(t *testing.T) {
+	client := &Client{}
+	client.notify(uuid.New(), "cam-1", "текст")
+
+	var nilClient *Client
+	nilClient.notify(uuid.New(), "cam-1", "текст")
+}
