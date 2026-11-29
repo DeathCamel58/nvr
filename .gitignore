@@ -221,3 +221,4 @@ mobile/android/app/google-services.json
 # Ключ сервисного аккаунта Firebase: им сервер отправляет push.
 # У каждой установки свой (см. docs/MOBILE.md).
 secrets/
+mobile/android/local-maven/

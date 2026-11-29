@@ -10,6 +10,37 @@
 // Мы используем стабильные версии RN, снапшоты не нужны: Google Maven и
 // Maven Central содержат всё, что требуется. Скрипт подключается как
 // init-скрипт Gradle (init.d), поэтому действует на все проекты сборки.
+//
+// Второе назначение — зеркала Maven в начале списка репозиториев. С
+// repo1.maven.org большие артефакты (react-android-*.aar ~150 МБ,
+// hermes-android-*.aar) скачиваются 15+ минут и обрываются по read timeout,
+// зеркало отдаёт их на порядок быстрее.
+def mirrors = [
+    'https://maven.aliyun.com/repository/public',
+    'https://maven.aliyun.com/repository/google',
+]
+
+// Локальный репозиторий с крупными артефактами RN, скачанными вручную
+// (react-android / hermes-android). Gradle берёт их из файлового репозитория
+// мгновенно, минуя repo.reactnative.dev.
+def localRepo = 'file:///app/android/local-maven'
+
+def prependMirrors = { handler ->
+    def local = handler.maven { url localRepo }
+    handler.remove(local)
+    handler.addFirst(local)
+    mirrors.each { mirrorUrl ->
+        def repo = handler.maven { url mirrorUrl }
+        handler.remove(repo)
+        handler.addFirst(repo)
+    }
+}
+
+gradle.beforeProject { project ->
+    prependMirrors(project.buildscript.repositories)
+    prependMirrors(project.repositories)
+}
+
 gradle.projectsEvaluated {
     allprojects {
         repositories.removeAll { repo ->
