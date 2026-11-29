@@ -726,6 +726,35 @@ GET /api/v1/events?camera_id=<uuid>&page=1&page_size=20
 GET /api/v1/events/{id}
 ```
 
+Поле `caption` — описание кадра зрячей моделью (см. `docs/ARCHIVE-SEARCH.md`).
+Считается в фоне после события, поэтому у части записей его нет; клиент
+просто не показывает пустое значение.
+
+### Поток событий (SSE)
+
+```http
+GET /api/v1/events/stream?token=<jwt>
+```
+
+`text/event-stream`, имя типа в поле `event:`, полезная нагрузка — в `data:`
+(JSON). Токен передаётся параметром: `EventSource` в браузере не умеет
+заголовок `Authorization`.
+
+| `event:` | Когда приходит | Поля |
+|---|---|---|
+| `ready` | канал открыт | — |
+| `clock` | периодически | `time` |
+| `detection`,`audio` | детекция объекта или звука | `event_id`, `camera_id`, `camera_name`, `object_class`, `confidence`, `bbox`, `frame_w`, `frame_h`, `snapshot_url`, `time` |
+| `access` | проход СКУД | `event_id`, `door_id`, `person_name`, `card_number`, `access_granted` |
+| `stream` | камера пропала или вернулась | `camera_id`, `online` |
+| `caption` | описание кадра готово | `event_id`, `camera_id`, `caption` |
+
+`caption` приходит отдельным событием через несколько секунд после
+тревоги — модель считает описание в фоне, и задерживать тревогу ради
+текста нельзя. Клиент находит по `event_id` уже показанную карточку и
+дописывает в неё описание. Событие содержит `camera_id`, поэтому поток
+отсеивает чужие камеры так же, как и остальные события.
+
 ---
 
 ## Архив записей

@@ -40,6 +40,14 @@ type Event struct {
 	CameraID   string `json:"camera_id,omitempty"`
 	CameraName string `json:"camera_name,omitempty"`
 
+	// Caption — описание кадра зрячей моделью.
+	//
+	// Приходит отдельным событием типа caption уже после тревоги: модель
+	// считает описание несколько секунд, и задерживать тревогу ради текста
+	// нельзя. Клиент по event_id находит уже показанную карточку и
+	// дописывает в неё описание.
+	Caption string `json:"caption,omitempty"`
+
 	// Что найдено и с какой уверенностью.
 	ObjectClass string  `json:"object_class,omitempty"`
 	Confidence  float64 `json:"confidence,omitempty"`

@@ -24,8 +24,9 @@ Item {
     implicitWidth: 320
     // Высота задана, а не вычисляется по содержимому: в QML обычный Item
     // не считает размер детей сам, и без этого карточка была бы нулевой.
-    // Высоты хватает на заголовок, подпись, снимок 16:9 и кнопки.
-    implicitHeight: 300
+    // Высоты хватает на заголовок, подпись, имя камеры, описание кадра,
+    // снимок 16:9 и кнопки.
+    implicitHeight: 340
 
     /** Понятное человеку название класса объекта. */
     function objectTitle(objectClass) {
@@ -131,6 +132,22 @@ Item {
                       ? card.event.camera_name : ""
                 color: "#c5cdd8"
                 font.pixelSize: 12
+                elide: Text.ElideRight
+            }
+
+            // Описание кадра зрячей моделью: приходит отдельным сообщением
+            // потока через несколько секунд после тревоги, поэтому строка
+            // есть не всегда.
+            Label {
+                width: parent.width
+                visible: card.event !== null && card.event.caption
+                         && card.event.caption.length > 0
+                text: visible ? card.event.caption : ""
+                color: "#9aa4b2"
+                font.pixelSize: 12
+                font.italic: true
+                wrapMode: Text.WordWrap
+                maximumLineCount: 3
                 elide: Text.ElideRight
             }
 

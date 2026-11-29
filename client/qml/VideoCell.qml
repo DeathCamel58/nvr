@@ -388,7 +388,10 @@ Rectangle {
                      ? parent.height - height - margin : margin)
         visible: cell.cameraId.length > 0 && cell.osd.enabled
                  && (cell.osd.show_name || cell.osd.show_time)
-        color: "rgba(0,0,0,0.45)"
+        // Полупрозрачная подложка под текст: задаётся #AARRGGBB, потому что
+        // запись «rgba(0,0,0,0.45)» эта сборка Qt не разбирает и роняет
+        // загрузку всей стены с «Invalid property assignment: color expected».
+        color: "#73000000"
         radius: 3
         implicitWidth: osdColumn.implicitWidth + 10
         implicitHeight: osdColumn.implicitHeight + 4

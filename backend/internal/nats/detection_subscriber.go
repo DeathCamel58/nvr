@@ -89,7 +89,7 @@ type DetectionSubscriber struct {
 // Интерфейс, а не конкретный клиент: подписчик не должен зависеть от
 // модели и от порядка инициализации, а в тестах хватает заглушки.
 type CaptionSink interface {
-	Submit(eventID uuid.UUID, jpeg []byte)
+	Submit(eventID uuid.UUID, cameraID string, jpeg []byte)
 }
 
 // Notifier отправляет уведомления о событиях во внешние каналы.
@@ -463,7 +463,7 @@ func (s *DetectionSubscriber) saveEvent(ctx context.Context, ev *DetectionEvent)
 	// Описание кадра ставим в очередь: модель считает его в фоне, и событие
 	// не ждёт видеокарту. Подписи выключены — просто ничего не делаем.
 	if s.captioner != nil {
-		s.captioner.Submit(eventID, captionJPEG)
+		s.captioner.Submit(eventID, cameraID.String(), captionJPEG)
 	}
 
 	// Вектор события для поиска по смыслу. Ошибка здесь не должна терять

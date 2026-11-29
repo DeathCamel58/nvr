@@ -696,6 +696,9 @@ func main() {
 	var captionClient *caption.Client
 	if cfg.CaptionEnabled && llmClient != nil {
 		captionClient = caption.New(llmClient, db, caption.Config{Model: cfg.CaptionModel})
+		// Подпись приходит позже тревоги: клиенты узнают о ней отдельным
+		// событием потока и дописывают его в уже показанную карточку.
+		captionClient.WithPublisher(liveHub)
 		if detSubscriber != nil {
 			detSubscriber.WithCaptioning(captionClient)
 		}

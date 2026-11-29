@@ -113,6 +113,25 @@ Item {
         return false
     }
 
+    /**
+     * Дописывает описание в уже показанную карточку тревоги.
+     *
+     * Модель считает описание несколько секунд после события, поэтому
+     * оно приходит отдельным сообщением потока. Привязка по event_id:
+     * описание чужого (уже снятого) события на экране не появится.
+     */
+    function applyCaption(event) {
+        if (!wall.alarmEvent || !wall.alarmEvent.event_id
+                || wall.alarmEvent.event_id !== event.event_id) {
+            return
+        }
+        // Копия объекта, а не правка на месте: у QML не меняются привязки
+        // при изменении поля внутри var, и карточка не перерисовалась бы.
+        const updated = Object.assign({}, wall.alarmEvent)
+        updated.caption = event.caption
+        wall.alarmEvent = updated
+    }
+
     // События приходят из потока (см. LiveEvents). Разбор полей — в QML,
     // потому что показ зависит от того, что сейчас на экране.
     Connections {
@@ -121,6 +140,8 @@ Item {
             if (event.type === "detection" || event.type === "audio"
                     || event.type === "access" || event.type === "stream") {
                 wall.showAlarm(event)
+            } else if (event.type === "caption") {
+                wall.applyCaption(event)
             }
         }
     }

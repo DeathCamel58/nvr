@@ -19,6 +19,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/nvr/backend/internal/live"
 	"github.com/nvr/backend/internal/llm"
 	"github.com/rs/zerolog/log"
 )
@@ -33,12 +34,23 @@ type Config struct {
 	QueueSize int
 }
 
+// Publisher — шина живых событий.
+//
+// Подпись приходит позже самого события, поэтому клиенты узнают о ней
+// отдельным сообщением: карточка тревоги допишется, если она ещё на экране.
+type Publisher interface {
+	Publish(ev live.Event)
+}
+
 // Client ставит задания на подпись и пишет результат в базу.
 type Client struct {
 	llm   *llm.Client
 	db    *pgxpool.Pool
 	model string
 	queue chan job
+	// publisher — необязательная шина живых событий: без неё подпись
+	// попадёт только в архив, и клиенты увидят её при следующем запросе.
+	publisher Publisher
 
 	// dropped считает отброшенные задания: по нему видно в журнале, что
 	// очередь мала, а не что модель молчит.
@@ -46,8 +58,9 @@ type Client struct {
 }
 
 type job struct {
-	eventID uuid.UUID
-	jpeg    []byte
+	eventID  uuid.UUID
+	cameraID string
+	jpeg     []byte
 }
 
 // New собирает клиент подписей. nil llm означает «подписи выключены» —
@@ -77,17 +90,27 @@ func New(llmClient *llm.Client, db *pgxpool.Pool, cfg Config) *Client {
 // Enabled сообщает, включены ли подписи.
 func (c *Client) Enabled() bool { return c != nil }
 
+// WithPublisher подключает шину живых событий: посчитанная подпись уходит
+// клиентам сразу, а не только в базу.
+func (c *Client) WithPublisher(p Publisher) *Client {
+	if c == nil {
+		return nil
+	}
+	c.publisher = p
+	return c
+}
+
 // Submit ставит событие в очередь на подпись.
 //
 // Неблокирующий: если очередь полна, задание отбрасывается и это видно в
 // журнале по счётчику. Ждать здесь нельзя — обработчик события держит
 // NATS-сообщение и задерживает остальные.
-func (c *Client) Submit(eventID uuid.UUID, jpeg []byte) {
+func (c *Client) Submit(eventID uuid.UUID, cameraID string, jpeg []byte) {
 	if c == nil || len(jpeg) == 0 {
 		return
 	}
 	select {
-	case c.queue <- job{eventID: eventID, jpeg: jpeg}:
+	case c.queue <- job{eventID: eventID, cameraID: cameraID, jpeg: jpeg}:
 	default:
 		if dropped := c.dropped.Add(1); dropped%50 == 1 {
 			log.Warn().Int64("dropped", dropped).
@@ -111,12 +134,12 @@ func (c *Client) worker() {
 				Msg("не удалось посчитать подпись события")
 			continue
 		}
-		c.save(item.eventID, text)
+		c.save(item.eventID, item.cameraID, text)
 	}
 }
 
-// save записывает подпись в базу.
-func (c *Client) save(eventID uuid.UUID, text string) {
+// save записывает подпись в базу и сообщает о ней клиентам.
+func (c *Client) save(eventID uuid.UUID, cameraID, text string) {
 	if text == "" {
 		return
 	}
@@ -124,13 +147,28 @@ func (c *Client) save(eventID uuid.UUID, text string) {
 	defer cancel()
 
 	// Конфликт игнорируется: повторная доставка события не должна
-	// переписывать уже посчитанную подпись.
-	if _, err := c.db.Exec(ctx, `
+	// переписывать уже посчитанную подпись. По числу вставленных строк
+	// видно, надо ли сообщать о подписи клиентам — иначе повторная
+	// доставка рассылала бы один и тот же текст заново.
+	tag, err := c.db.Exec(ctx, `
 		INSERT INTO event_captions (event_id, text, model)
 		VALUES ($1, $2, $3)
 		ON CONFLICT (event_id) DO NOTHING
-	`, eventID, text, c.model); err != nil {
+	`, eventID, text, c.model)
+	if err != nil {
 		log.Warn().Err(err).Str("event_id", eventID.String()[:8]).
 			Msg("не удалось сохранить подпись события")
+		return
+	}
+
+	// Камера в событии обязательна: по ней поток отсеивает чужие камеры,
+	// и без неё описание ушло бы всем, кому разрешён журнал.
+	if c.publisher != nil && tag.RowsAffected() > 0 {
+		c.publisher.Publish(live.Event{
+			Type:     "caption",
+			EventID:  eventID.String(),
+			CameraID: cameraID,
+			Caption:  text,
+		})
 	}
 }
