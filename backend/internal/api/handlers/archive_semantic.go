@@ -54,6 +54,18 @@ type ArchiveSearchHandler struct {
 	// llm — разбор запроса языковой моделью. nil допустим: тогда работает
 	// словарь, и поиск ничем не отличается от прежнего.
 	llm *llm.Client
+
+	// Кэш разобранных запросов. Модель на процессоре отвечает секунды,
+	// а один и тот же запрос оператор повторяет часто (правит цвет, меняет
+	// период). Кэш экономит и время ответа, и нагрузку на модель.
+	parseMu    sync.Mutex
+	parseCache map[string]cachedParse
+}
+
+// cachedParse — результат разбора запроса, сохранённый в кэше.
+type cachedParse struct {
+	search archiveSearch
+	source string
 }
 
 // WithLLM подключает разбор запросов моделью.
@@ -403,6 +415,12 @@ func (h *ArchiveSearchHandler) parseQuery(ctx context.Context, query string) (ar
 		return byDictionary, "dictionary"
 	}
 
+	// Кэш проверяем после словаря: словарь дешёвый, а кэш нужен только
+	// чтобы не дёргать модель повторно.
+	if cached, ok := h.cachedParseResult(query); ok {
+		return cached.search, cached.source
+	}
+
 	parsed, err := h.llm.ParseQuery(ctx, query)
 	if err != nil {
 		// Модель — ускоритель, а не условие работы: поиск продолжается
@@ -426,7 +444,32 @@ func (h *ArchiveSearchHandler) parseQuery(ctx context.Context, query string) (ar
 	if len(colors) > 0 {
 		merged.Colors = colors
 	}
+	h.storeParseResult(query, merged, "llm")
 	return merged, "llm"
+}
+
+// cachedParseResult достаёт разбор из кэша.
+func (h *ArchiveSearchHandler) cachedParseResult(query string) (cachedParse, bool) {
+	h.parseMu.Lock()
+	defer h.parseMu.Unlock()
+	cached, ok := h.parseCache[query]
+	return cached, ok
+}
+
+// storeParseResult запоминает разбор запроса.
+//
+// Ограничение простое: при переполнении кэш очищается целиком. Запросов
+// у оператора десятки, а не тысячи, и вытеснять по одному смысла нет.
+func (h *ArchiveSearchHandler) storeParseResult(query string, search archiveSearch, source string) {
+	h.parseMu.Lock()
+	defer h.parseMu.Unlock()
+	if h.parseCache == nil {
+		h.parseCache = make(map[string]cachedParse)
+	}
+	if len(h.parseCache) >= 512 {
+		h.parseCache = make(map[string]cachedParse)
+	}
+	h.parseCache[query] = cachedParse{search: search, source: source}
 }
 
 // fuseResults объединяет векторную и точную выдачу.

@@ -248,7 +248,7 @@ services:
       LLM_BASE_URL: "${AI_LLM_BASE_URL:-}"
       LLM_MODEL: "${AI_LLM_MODEL:-qwen2.5:3b-instruct}"
       LLM_API_KEY: "${AI_LLM_API_KEY:-}"
-      LLM_TIMEOUT_SEC: "${AI_LLM_TIMEOUT_SEC:-10}"
+      LLM_TIMEOUT_SEC: "${AI_LLM_TIMEOUT_SEC:-25}"
       # Медиасервер go2rtc. API — регистрация и проверка потоков, RTSP —
       # откуда берётся звук камер для перекодирования.
       GO2RTC_API: "http://localhost:1984"

@@ -189,6 +189,22 @@ func (c *Client) ParseQuery(ctx context.Context, query string) (*Parsed, error) 
 	return parsed, nil
 }
 
+// Warm загружает модель до первого запроса оператора.
+//
+// На процессоре первый вызов занимает десятки секунд: Ollama читает веса
+// с диска. Без прогрева первый же поиск оператора упирается в таймаут и
+// уходит на словарь — снаружи это выглядит как «модель не работает».
+func (c *Client) Warm(ctx context.Context) {
+	if c == nil {
+		return
+	}
+	// Свой лимит на прогрев: он длиннее обычного запроса и не должен
+	// зависеть от настройки таймаута поиска.
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+	defer cancel()
+	_, _ = c.ParseQuery(ctx, "человек")
+}
+
 // parseContent вытаскивает JSON из ответа модели.
 //
 // Модели любят обернуть JSON в markdown или добавить пояснение до/после.

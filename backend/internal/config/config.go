@@ -152,7 +152,7 @@ func Load() (*Config, error) {
 		LLMBaseURL:    envStr("LLM_BASE_URL", ""),
 		LLMModel:      envStr("LLM_MODEL", "qwen2.5:3b-instruct"),
 		LLMAPIKey:     envStr("LLM_API_KEY", ""),
-		LLMTimeoutSec: envInt("LLM_TIMEOUT_SEC", 10),
+		LLMTimeoutSec: envInt("LLM_TIMEOUT_SEC", 25),
 		// Медиасервер: go2rtc вместо go2rtc (см. plans/go2rtc-migration.md).
 		//
 		// API и RTSP — два разных порта: по API бэкенд регистрирует потоки,
