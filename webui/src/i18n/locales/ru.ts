@@ -1074,6 +1074,21 @@ export default {
     facesEmptyHint:
       'Добавьте лица, чтобы система узнавала своих и предупреждала о посторонних',
     noBiometrics: 'без биометрии',
+    computeBiometrics: 'Рассчитать',
+    computeBiometricsHint: 'Посчитать биометрию по эталонному снимку',
+    biometricsDone: 'Биометрия рассчитана',
+    biometricsEmpty: 'На снимке не нашлось лица — загрузите фото, где лицо видно крупно и в анфас',
+    biometricsFailed: 'Не удалось рассчитать биометрию',
+    biometricsNeeded:
+      'У лица не рассчитана биометрия: снимок есть, но вектор по нему не считался. Пока его нет, лицо не с чем сравнивать.',
+    appearancesTitle: 'Где видели: {{name}}',
+    appearancesHint: 'Показать кадры, где система видела это лицо',
+    appearancesPeriod: 'Период:',
+    appearancesDays: '{{days}} дн.',
+    appearancesFound: 'Найдено: {{count}}',
+    appearancesEmpty: 'За этот период система не находила это лицо',
+    appearancesFailed: 'Не удалось получить кадры',
+    appearancesScore: 'Сходство: {{score}} %',
     confirmDeleteFace: 'Удалить «{{name}}» из справочника?',
     entryDeleted: 'Запись удалена',
 

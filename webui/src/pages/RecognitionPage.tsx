@@ -1,12 +1,16 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
+import { useNavigate } from 'react-router-dom'
 import {
   archiveAPI, facesAPI, platesAPI, recognitionAPI,
-  KnownFace, KnownPlate, RecognitionSettings, SeenPlate, UnknownFaceCluster,
+  FaceAppearance, KnownFace, KnownPlate, RecognitionSettings, SeenPlate, UnknownFaceCluster,
 } from '../api/client'
 import { useAsync } from '../hooks/useApi'
 import { useToast } from '../context/ToastContext'
-import { UserPlus, Car, Trash2, Pencil, ShieldAlert, ToggleLeft, ToggleRight, X, Upload } from 'lucide-react'
+import {
+  UserPlus, Car, Trash2, Pencil, ShieldAlert, ToggleLeft, ToggleRight, X, Upload,
+  Search, RefreshCw,
+} from 'lucide-react'
 
 // Справочники известных лиц и автомобильных номеров.
 //
@@ -343,6 +347,8 @@ function FacesTab() {
   const [showDisabled, setShowDisabled] = useState(false)
   const [editing, setEditing] = useState<KnownFace | null>(null)
   const [creating, setCreating] = useState(false)
+  // Лицо, для которого открыт список кадров: «где я его видел».
+  const [appearancesFor, setAppearancesFor] = useState<KnownFace | null>(null)
 
   const { data, loading, refetch } = useAsync<any>(
     () => facesAPI.list(showDisabled),
@@ -371,6 +377,29 @@ function FacesTab() {
     }
   }
 
+  /**
+   * Считать биометрию по уже загруженному снимку.
+   *
+   * Возвращает true при успехе: модалке «где видели» это нужно, чтобы
+   * сразу повторить поиск вместо того, чтобы просить оператора закрыть
+   * окно и нажать ещё раз.
+   */
+  const handleCompute = async (f: KnownFace): Promise<boolean> => {
+    try {
+      const res = await facesAPI.computeEmbedding(f.id)
+      if (res.data.has_embedding) {
+        success(t('recognitionPage.biometricsDone'))
+      } else {
+        error(t('recognitionPage.biometricsEmpty'))
+      }
+      refetch()
+      return Boolean(res.data.has_embedding)
+    } catch (e: any) {
+      error(e?.response?.data?.error || t('recognitionPage.biometricsFailed'))
+      return false
+    }
+  }
+
   if (loading) return <div className="spinner" />
 
   return (
@@ -392,7 +421,14 @@ function FacesTab() {
           <p style={{ fontSize: 13 }}>{t('recognitionPage.facesEmptyHint')}</p>
         </div>
       ) : (
-        <FaceGrid faces={faces} onEdit={setEditing} onDelete={handleDelete} onToggle={handleToggle} />
+        <FaceGrid
+          faces={faces}
+          onEdit={setEditing}
+          onDelete={handleDelete}
+          onToggle={handleToggle}
+          onAppearances={setAppearancesFor}
+          onCompute={handleCompute}
+        />
       )}
 
       {creating && (
@@ -408,15 +444,24 @@ function FacesTab() {
           onSaved={() => { setEditing(null); refetch() }}
         />
       )}
+      {appearancesFor && (
+        <FaceAppearancesModal
+          face={appearancesFor}
+          onClose={() => setAppearancesFor(null)}
+          onCompute={() => handleCompute(appearancesFor)}
+        />
+      )}
     </div>
   )
 }
 
-function FaceGrid({ faces, onEdit, onDelete, onToggle }: {
+function FaceGrid({ faces, onEdit, onDelete, onToggle, onAppearances, onCompute }: {
   faces: KnownFace[]
   onEdit: (f: KnownFace) => void
   onDelete: (f: KnownFace) => void
   onToggle: (f: KnownFace) => void
+  onAppearances: (f: KnownFace) => void
+  onCompute: (f: KnownFace) => void
 }) {
   const { t } = useTranslation()
   return (
@@ -457,16 +502,34 @@ function FaceGrid({ faces, onEdit, onDelete, onToggle }: {
                   {f.note}
                 </p>
               )}
-              {/* Без эмбеддинга лицо не участвует в распознавании — предупреждаем */}
+              {/* Без эмбеддинга лицо не участвует в распознавании — предупреждаем
+                  и сразу даём кнопку: снимок уже есть, считать нечего. */}
               {!f.has_embedding && (
-                <span style={{ fontSize: 11, color: 'var(--warning, #f59e0b)' }}>
-                  {t('recognitionPage.noBiometrics')}
-                </span>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginTop: 2 }}>
+                  <span style={{ fontSize: 11, color: 'var(--warning, #f59e0b)' }}>
+                    {t('recognitionPage.noBiometrics')}
+                  </span>
+                  <button
+                    className="btn btn-outline btn-sm"
+                    style={{ fontSize: 10, padding: '1px 6px' }}
+                    title={t('recognitionPage.computeBiometricsHint')}
+                    onClick={() => onCompute(f)}
+                  >
+                    <RefreshCw size={11} /> {t('recognitionPage.computeBiometrics')}
+                  </button>
+                </div>
               )}
             </div>
           </div>
 
           <div style={{ display: 'flex', gap: 6, marginTop: 10, justifyContent: 'flex-end' }}>
+            <button
+              className="btn btn-outline btn-sm"
+              title={t('recognitionPage.appearancesHint')}
+              onClick={() => onAppearances(f)}
+            >
+              <Search size={13} />
+            </button>
             <button className="btn btn-outline btn-sm" title={t('recognitionPage.editHint')} onClick={() => onEdit(f)}>
               <Pencil size={13} />
             </button>
@@ -485,6 +548,158 @@ function FaceGrid({ faces, onEdit, onDelete, onToggle }: {
         </div>
       ))}
     </div>
+  )
+}
+
+/**
+ * Кадры, где модель узнала это лицо.
+ *
+ * Отвечает на вопрос «когда мы последний раз видели Катю»: список кадров
+ * со временем, камерой и сходством. Нажатие на кадр открывает этот момент
+ * в архиве — через ту же ссылку с параметрами, что приходят в уведомлениях.
+ */
+function FaceAppearancesModal({ face, onClose, onCompute }: {
+  face: KnownFace
+  onClose: () => void
+  onCompute: () => Promise<boolean>
+}) {
+  const { t } = useTranslation()
+  const navigate = useNavigate()
+  const [days, setDays] = useState(30)
+  const [items, setItems] = useState<FaceAppearance[]>([])
+  // 409 от сервера означает «биометрия не рассчитана»: показываем
+  // объяснение и кнопку, а не пустой список.
+  const [needBiometrics, setNeedBiometrics] = useState(false)
+  const [loading, setLoading] = useState(true)
+  const [computing, setComputing] = useState(false)
+  const [err, setErr] = useState('')
+  const [reloadKey, setReloadKey] = useState(0)
+
+  useEffect(() => {
+    let cancelled = false
+    setLoading(true)
+    setErr('')
+    setNeedBiometrics(false)
+    facesAPI.appearances(face.id, days)
+      .then((res) => { if (!cancelled) setItems(res.data.items || []) })
+      .catch((e: any) => {
+        if (cancelled) return
+        if (e?.response?.status === 409) {
+          setNeedBiometrics(true)
+          setItems([])
+          return
+        }
+        setErr(e?.response?.data?.error || t('recognitionPage.appearancesFailed'))
+      })
+      .finally(() => { if (!cancelled) setLoading(false) })
+    return () => { cancelled = true }
+  }, [face.id, days, reloadKey, t])
+
+  /** Переход в архив на момент кадра: дата, камера и окно в одну минуту. */
+  const openInArchive = (item: FaceAppearance) => {
+    const d = new Date(item.timestamp)
+    if (Number.isNaN(d.getTime())) return
+    const pad = (n: number) => String(n).padStart(2, '0')
+    const date = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`
+    const hhmm = `${pad(d.getHours())}:${pad(d.getMinutes())}`
+    const exact = `${hhmm}:${pad(d.getSeconds())}`
+    const params = new URLSearchParams({
+      date, cameras: item.camera_id, from_time: hhmm, to_time: hhmm, t: exact,
+    })
+    navigate(`/recordings?${params.toString()}`)
+  }
+
+  const runCompute = async () => {
+    setComputing(true)
+    const ok = await onCompute()
+    setComputing(false)
+    if (ok) {
+      setNeedBiometrics(false)
+      setReloadKey((k) => k + 1)
+    }
+  }
+
+  return (
+    <ModalShell wide title={t('recognitionPage.appearancesTitle', { name: face.name })} onClose={onClose}>
+      <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 12, color: 'var(--text-secondary)' }}>
+        <span>{t('recognitionPage.appearancesPeriod')}</span>
+        {[7, 30, 90].map((d) => (
+          <button
+            key={d}
+            className={days === d ? 'btn btn-primary btn-sm' : 'btn btn-outline btn-sm'}
+            style={{ padding: '2px 10px', fontSize: 11 }}
+            onClick={() => setDays(d)}
+          >
+            {t('recognitionPage.appearancesDays', { days: d })}
+          </button>
+        ))}
+        <span style={{ marginLeft: 'auto' }}>{t('recognitionPage.appearancesFound', { count: items.length })}</span>
+      </div>
+
+      {needBiometrics && (
+        <div style={{ fontSize: 13, display: 'grid', gap: 8 }}>
+          <span style={{ color: 'var(--warning, #f59e0b)' }}>
+            {t('recognitionPage.biometricsNeeded')}
+          </span>
+          <div>
+            <button className="btn btn-primary btn-sm" disabled={computing} onClick={() => void runCompute()}>
+              <RefreshCw size={13} /> {computing ? t('common.saving') : t('recognitionPage.computeBiometrics')}
+            </button>
+          </div>
+        </div>
+      )}
+
+      {loading && <div className="spinner" />}
+      {!loading && err !== '' && (
+        <div style={{ fontSize: 13, color: 'var(--danger, #ff453a)' }}>{err}</div>
+      )}
+      {!loading && !needBiometrics && err === '' && items.length === 0 && (
+        <div style={{ fontSize: 13, color: 'var(--text-secondary)' }}>
+          {t('recognitionPage.appearancesEmpty')}
+        </div>
+      )}
+
+      {items.length > 0 && (
+        <div style={{
+          display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(150px, 1fr))',
+          gap: 10,
+        }}>
+          {items.map((item) => (
+            <div
+              key={item.event_id}
+              role="button"
+              tabIndex={0}
+              onClick={() => openInArchive(item)}
+              onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') openInArchive(item) }}
+              title={`${item.camera_name} · ${formatDateTime(item.timestamp)}\n${t('recognitionPage.appearancesScore', { score: Math.round(item.score * 100) })}`}
+              style={{
+                border: '1px solid var(--border)', borderRadius: 8,
+                overflow: 'hidden', cursor: 'pointer', textAlign: 'left',
+              }}
+            >
+              <img
+                src={archiveAPI.snapshotUrl(item.event_id)}
+                alt=""
+                style={{ width: '100%', height: 96, objectFit: 'cover', display: 'block', background: '#000' }}
+              />
+              <div style={{ padding: '5px 7px', fontSize: 11, color: 'var(--text-secondary)', lineHeight: 1.35 }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', gap: 4 }}>
+                  <span style={{ color: 'var(--text-primary)', fontWeight: 600 }}>
+                    {formatDateTime(item.timestamp)}
+                  </span>
+                  {/* Сходство рядом с временем: две строки в такую карточку
+                      влезают, третья уже обрезается. */}
+                  <span>{Math.round(item.score * 100)}%</span>
+                </div>
+                <div style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                  {item.camera_name}
+                </div>
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
+    </ModalShell>
   )
 }
 
@@ -872,10 +1087,12 @@ function RecognitionSettingsPanel() {
 
 // --- Общие элементы интерфейса ---
 
-function ModalShell({ title, onClose, children }: {
+function ModalShell({ title, onClose, children, wide }: {
   title: string
   onClose: () => void
   children: React.ReactNode
+  /** Широкое окно — для галереи кадров, а не для формы ввода. */
+  wide?: boolean
 }) {
   return (
     <div
@@ -888,7 +1105,12 @@ function ModalShell({ title, onClose, children }: {
       <div
         onClick={(e) => e.stopPropagation()}
         className="card"
-        style={{ maxWidth: 460, width: '100%', display: 'grid', gap: 14 }}
+        style={{
+          maxWidth: wide ? 900 : 460, width: '100%', display: 'grid', gap: 14,
+          // Окно может быть выше экрана (галерея кадров) — прокручиваем
+          // содержимое, а не вылезаем за пределы страницы.
+          maxHeight: '90vh', overflowY: 'auto',
+        }}
       >
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
           <h3 style={{ margin: 0, fontSize: 15 }}>{title}</h3>

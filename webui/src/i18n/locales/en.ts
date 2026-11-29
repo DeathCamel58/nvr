@@ -1054,6 +1054,21 @@ export default {
     facesEmptyHint:
       'Add faces so the system recognises its own people and warns about strangers',
     noBiometrics: 'no biometrics',
+    computeBiometrics: 'Compute',
+    computeBiometricsHint: 'Compute the biometrics from the reference photo',
+    biometricsDone: 'Biometrics computed',
+    biometricsEmpty: 'No face found in the photo — upload a close-up frontal shot',
+    biometricsFailed: 'Could not compute the biometrics',
+    biometricsNeeded:
+      'This face has no biometrics: the photo is there, but no vector was computed from it. Without it there is nothing to compare.',
+    appearancesTitle: 'Where seen: {{name}}',
+    appearancesHint: 'Show the frames where the system saw this face',
+    appearancesPeriod: 'Period:',
+    appearancesDays: '{{days}} d',
+    appearancesFound: 'Found: {{count}}',
+    appearancesEmpty: 'The system has not seen this face during the period',
+    appearancesFailed: 'Could not load the frames',
+    appearancesScore: 'Similarity: {{score}} %',
     confirmDeleteFace: 'Delete «{{name}}» from the directory?',
     entryDeleted: 'Record deleted',
 

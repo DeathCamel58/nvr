@@ -2,10 +2,12 @@ package postgres
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 )
 
 // FaceEvent — событие с лицом, его вектор и снимок.
@@ -29,6 +31,71 @@ type PlateSeen struct {
 	// EventID — самое свежее событие с этим номером: по нему показывается
 	// снимок.
 	EventID uuid.UUID
+}
+
+// FaceAppearance — кадр, в котором модель узнала конкретное лицо.
+//
+// Отдаётся в ответ на «покажи, где я видел этого человека»: оператору
+// нужны время, камера и снимок, поэтому имя камеры берём сразу в запросе.
+type FaceAppearance struct {
+	EventID      uuid.UUID
+	CameraID     uuid.UUID
+	CameraName   string
+	Timestamp    time.Time
+	SnapshotPath string
+	Embedding    []float32
+	// Score — косинус между вектором эталона и вектором кадра.
+	Score float64
+}
+
+// FaceEventsWithEmbedding возвращает события с вектором лица за период.
+//
+// В отличие от UnmatchedFaceEvents под фильтр «без имени» не попадает:
+// лицо уже узнано, и вопрос стоит иначе — где ещё оно встречалось.
+func (r *RecognitionRepo) FaceEventsWithEmbedding(ctx context.Context,
+	since time.Time, limit int) ([]FaceAppearance, error) {
+	rows, err := r.db.Query(ctx, `
+		SELECT f.event_id, f.camera_id, COALESCE(c.name, ''),
+		       f.timestamp, COALESCE(e.snapshot_path, ''), f.embedding
+		FROM event_faces f
+		JOIN detection_events e ON e.id = f.event_id
+		LEFT JOIN cameras c ON c.id = f.camera_id
+		WHERE f.timestamp >= $1
+		ORDER BY f.timestamp DESC
+		LIMIT $2`, since, limit)
+	if err != nil {
+		return nil, fmt.Errorf("face events with embedding: %w", err)
+	}
+	defer rows.Close()
+
+	out := make([]FaceAppearance, 0)
+	for rows.Next() {
+		var item FaceAppearance
+		if err := rows.Scan(&item.EventID, &item.CameraID, &item.CameraName,
+			&item.Timestamp, &item.SnapshotPath, &item.Embedding); err != nil {
+			return nil, fmt.Errorf("scan face appearance: %w", err)
+		}
+		out = append(out, item)
+	}
+	return out, rows.Err()
+}
+
+// KnownFaceEmbedding возвращает вектор эталонного снимка из справочника.
+//
+// Пустой вектор означает «биометрия не рассчитана»: снимок загрузили, а
+// модель по нему не проходила — такое лицо в распознавании не участвует.
+func (r *RecognitionRepo) KnownFaceEmbedding(ctx context.Context,
+	id uuid.UUID) ([]float32, error) {
+	var embedding []float32
+	err := r.db.QueryRow(ctx,
+		`SELECT embedding FROM known_faces WHERE id = $1`, id).Scan(&embedding)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, ErrNotFound
+		}
+		return nil, fmt.Errorf("known face embedding: %w", err)
+	}
+	return embedding, nil
 }
 
 // FaceEventsMissingEmbedding возвращает события с лицами, у которых нет

@@ -3125,6 +3125,17 @@ export interface KnownFace {
   updated_at: string
 }
 
+/** Кадр, в котором модель узнала конкретное лицо из справочника. */
+export interface FaceAppearance {
+  event_id: string
+  camera_id: string
+  camera_name: string
+  timestamp: string
+  snapshot_url: string
+  /** Косинус между эталоном и вектором кадра. */
+  score: number
+}
+
 export interface KnownPlate {
   id: string
   plate: string
@@ -3201,6 +3212,21 @@ export const facesAPI = {
   /** Назвать лицо: имя закрепляется и за уже записанными событиями. */
   nameUnknown: (data: { event_id: string; name: string; note?: string; is_blocked?: boolean }) =>
     api.post<{ face: KnownFace; matched: number }>('/faces/unknown/name', data),
+  /**
+   * Где видели это лицо: сравнение эталона с векторами архива.
+   *
+   * `min` — порог сходства; по умолчанию берётся из настроек распознавания.
+   */
+  appearances: (id: string, days = 30, min?: number) =>
+    api.get<{
+      face: KnownFace
+      items: FaceAppearance[]
+      total: number
+      threshold: number
+      period_days: number
+    }>(`/faces/${id}/appearances`, { params: { days, ...(min ? { min } : {}) } }),
+  /** Пересчитать биометрию по загруженному эталонному снимку. */
+  computeEmbedding: (id: string) => api.post<KnownFace>(`/faces/${id}/embedding`),
 }
 
 export const platesAPI = {

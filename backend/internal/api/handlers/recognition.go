@@ -1,6 +1,7 @@
 package handlers
 
 import (
+	"context"
 	"encoding/base64"
 	"errors"
 	"net/http"
@@ -9,6 +10,8 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
+	"github.com/rs/zerolog/log"
+
 	"github.com/nvr/backend/internal/domain"
 	"github.com/nvr/backend/internal/repository/postgres"
 	"github.com/nvr/backend/internal/service"
@@ -74,7 +77,15 @@ func (h *RecognitionHandler) CreateFace(w http.ResponseWriter, r *http.Request) 
 		Enabled:   true,
 	}
 
-	if err := h.repo.CreateFace(r.Context(), face, req.Embedding); err != nil {
+	// Вектор считаем по загруженному снимку: без него лицо попадает
+	// в справочник, но в распознавании не участвует — оператор видит
+	// «без биометрии» и не понимает, почему.
+	embedding := req.Embedding
+	if len(embedding) == 0 {
+		embedding = h.embedPhotoBase64(r.Context(), req.PhotoBase64)
+	}
+
+	if err := h.repo.CreateFace(r.Context(), face, embedding); err != nil {
 		// Нарушение уникальности или иная ошибка БД — отдаём понятный текст.
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 		return
@@ -106,6 +117,15 @@ func (h *RecognitionHandler) UpdateFace(w http.ResponseWriter, r *http.Request) 
 	if req.Name != nil && strings.TrimSpace(*req.Name) == "" {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "имя не может быть пустым"})
 		return
+	}
+
+	// Новый снимок — новая биометрия: старый вектор описывает другое фото,
+	// и узнавать по нему человека нельзя. Считаем заранее, чтобы запись и
+	// вектор обновлялись одним запросом.
+	if req.PhotoBase64 != nil && len(req.Embedding) == 0 {
+		if embedding := h.embedPhotoBase64(r.Context(), *req.PhotoBase64); len(embedding) > 0 {
+			req.Embedding = embedding
+		}
 	}
 
 	if err := h.repo.UpdateFace(r.Context(), id, req); err != nil {
@@ -314,6 +334,30 @@ func (h *RecognitionHandler) Stats(w http.ResponseWriter, r *http.Request) {
 }
 
 // --- Вспомогательные ---
+
+// embedPhotoBase64 считает вектор лица по снимку в base64.
+//
+// Пустой результат — не ошибка: снимок сохраняется в любом случае, а
+// биометрию оператор досчитает кнопкой («без биометрии» в карточке).
+func (h *RecognitionHandler) embedPhotoBase64(ctx context.Context, photoBase64 string) []float32 {
+	if h.faceEmbedder == nil || photoBase64 == "" {
+		return nil
+	}
+	// Клиент может прислать data-URL — отделяем префикс.
+	if idx := strings.Index(photoBase64, ","); idx >= 0 && strings.HasPrefix(photoBase64, "data:") {
+		photoBase64 = photoBase64[idx+1:]
+	}
+	data, err := base64.StdEncoding.DecodeString(photoBase64)
+	if err != nil || len(data) == 0 {
+		return nil
+	}
+	embedding, err := h.faceEmbedder.EmbedFace(ctx, data)
+	if err != nil {
+		log.Warn().Err(err).Msg("лицо: не удалось посчитать биометрию по снимку")
+		return nil
+	}
+	return embedding
+}
 
 // saveReferencePhoto сохраняет эталонный снимок и привязывает его к записи.
 func (h *RecognitionHandler) saveReferencePhoto(r *http.Request, kind string, id uuid.UUID, photoBase64 string) error {

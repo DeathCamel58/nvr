@@ -728,6 +728,11 @@ func NewRouter(cfg RouterConfig) *chi.Mux {
 			r.Get("/faces/unknown", recogH.UnknownFaces)
 			r.Post("/faces/unknown/name", recogH.NameUnknownFace)
 
+			// Где видели это лицо: сравнение эталона с векторами архива,
+			// и пересчёт биометрии по уже загруженному снимку
+			r.Get("/faces/{id}/appearances", recogH.FaceAppearances)
+			r.Post("/faces/{id}/embedding", recogH.RecomputeFaceEmbedding)
+
 			// Справочник известных автомобильных номеров
 			r.Get("/plates", recogH.ListPlates)
 			r.Post("/plates", recogH.CreatePlate)
