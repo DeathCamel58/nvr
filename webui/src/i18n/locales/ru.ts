@@ -2012,6 +2012,8 @@ export default {
     savedSearchNotify: 'уведомлять',
     savedSearchDelete: 'Удалить поиск',
     savedSearchTriggered: 'сработал: {{count}}',
+    savedSearchSemantic: 'по смыслу',
+    savedSearchSemanticHint: 'Сравнивает кадр с вектором запроса, а не только по классу и цвету',
     semanticTitle: 'Найдено по описанию',
     semanticEmpty: 'Похожих кадров не нашлось — попробуйте другое описание',
     semanticUnavailable:

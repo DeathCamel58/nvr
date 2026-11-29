@@ -117,7 +117,11 @@ type SavedSearchMatch struct {
 // сервис уже импортирует nats (вебхуки), и обратная зависимость замкнула
 // бы цикл импортов.
 type SavedSearchMatcher interface {
-	MatchEvent(cameraID uuid.UUID, objectClass, color, kind string) []SavedSearchMatch
+	// MatchEvent проверяет событие по сохранённым поискам. Вектор кадра
+	// передаётся для смысловых поисков: у них критерий — косинус, а не
+	// только класс и цвет.
+	MatchEvent(cameraID uuid.UUID, objectClass, color, kind string,
+		embedding []float32, embeddingModel string) []SavedSearchMatch
 	MarkTriggered(ctx context.Context, id uuid.UUID)
 }
 
@@ -499,7 +503,7 @@ func (s *DetectionSubscriber) saveEvent(ctx context.Context, ev *DetectionEvent)
 	// будет нечем. Ошибка проверки не влияет на сохранение события.
 	if s.savedSearch != nil {
 		color, _ := ev.Metadata["color"].(string)
-		for _, hit := range s.savedSearch.MatchEvent(cameraID, ev.ObjectClass, color, string(trigger)) {
+		for _, hit := range s.savedSearch.MatchEvent(cameraID, ev.ObjectClass, color, string(trigger), ev.Embedding, ev.EmbeddingModel) {
 			if s.notifier != nil {
 				s.notifier.NotifyEvent(context.Background(), NotificationEvent{
 					// Отдельный тип: получатель должен отличать «сработку

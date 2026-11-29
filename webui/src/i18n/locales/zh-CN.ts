@@ -1817,6 +1817,8 @@ export default {
     savedSearchNotify: '通知',
     savedSearchDelete: '删除搜索',
     savedSearchTriggered: '已触发：{{count}}',
+    savedSearchSemantic: '按语义',
+    savedSearchSemanticHint: '将画面与查询向量比较，而不只是类别和颜色',
     semanticTitle: '按描述找到的结果',
     semanticEmpty: '没有找到相似画面——请换一个描述',
     semanticUnavailable: '语义搜索模型不可用：仍在加载或 AI 检测已关闭',

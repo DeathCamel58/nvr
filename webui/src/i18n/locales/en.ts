@@ -1980,6 +1980,8 @@ export default {
     savedSearchNotify: 'notify',
     savedSearchDelete: 'Delete search',
     savedSearchTriggered: 'triggered: {{count}}',
+    savedSearchSemantic: 'by meaning',
+    savedSearchSemanticHint: 'Compares the frame with the query vector, not just class and colour',
     semanticTitle: 'Found by description',
     semanticEmpty: 'No similar frames found — try another description',
     semanticUnavailable:

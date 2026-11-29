@@ -2263,6 +2263,10 @@ export interface SavedSearch {
   detection_kinds: string[]
   camera_ids: string[]
   notify: boolean
+  /** Сравнивать событие с вектором запроса, а не только по признакам. */
+  semantic: boolean
+  /** Порог косинуса для смыслового совпадения (0..1). */
+  min_score: number
   triggered_count: number
   last_triggered_at?: string
   created_at: string
@@ -2276,6 +2280,9 @@ export interface SavedSearchInput {
   detection_kinds?: string[]
   camera_ids?: string[]
   notify?: boolean
+  /** Смысловой поиск: сервер сравнивает вектор кадра с вектором запроса. */
+  semantic?: boolean
+  min_score?: number
 }
 
 /**

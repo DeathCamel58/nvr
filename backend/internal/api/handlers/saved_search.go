@@ -63,6 +63,14 @@ func (h *SavedSearchHandler) Create(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
+	// Смысловой поиск без текста невозможен: сравнивать событие не с чем —
+	// вектор запроса считается именно из текста.
+	if input.Semantic != nil && *input.Semantic && strings.TrimSpace(input.QueryText) == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{
+			"error": "semantic search requires a query text",
+		})
+		return
+	}
 
 	// Автор — из токена: под middleware прав пользователь уже в контексте.
 	// Без него запись создаётся без владельца, и это допустимо: поиск

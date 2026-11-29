@@ -879,6 +879,10 @@ export default function RecordingsPage() {
       const res = await savedSearchAPI.create({
         name,
         query_text: text,
+        // В режиме «по смыслу» поиск запоминается смысловым: сравнение идёт
+        // по вектору, а не только по классу и цвету. Без текста это
+        // невозможно — сервер такой запрос отклонит.
+        semantic: searchMode === 'semantic' && text !== '',
         detection_kinds: detectionFilter === 'all' || detectionFilter === 'none'
           ? []
           : [detectionFilter],
@@ -1367,6 +1371,17 @@ export default function RecordingsPage() {
                 <span style={{ color: 'var(--text-primary)', fontWeight: 600 }} title={item.query_text}>
                   {item.name}
                 </span>
+                {item.semantic && (
+                  <span
+                    title={t('recordingsPage.savedSearchSemanticHint')}
+                    style={{
+                      fontSize: 10, padding: '1px 6px', borderRadius: 8,
+                      background: 'var(--accent)', color: '#fff',
+                    }}
+                  >
+                    {t('recordingsPage.savedSearchSemantic')}
+                  </span>
+                )}
                 {(item.object_classes.length > 0 || item.colors.length > 0) && (
                   <span style={{ opacity: 0.75 }}>
                     {[...item.object_classes, ...item.colors].join(' · ')}
