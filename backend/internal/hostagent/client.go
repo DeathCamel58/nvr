@@ -335,6 +335,98 @@ func (c *Client) ComposeContainers(ctx context.Context) ([]ComposeContainer, err
 	return containers, nil
 }
 
+// EnvGet возвращает значения редактируемых ключей .env.
+//
+// Секретов среди них нет: адрес модели, её имя, флаги. Пароли базы и
+// токены в белый список агента не входят.
+func (c *Client) EnvGet(ctx context.Context) (map[string]string, error) {
+	raw, err := c.call(ctx, "env_get", nil)
+	if err != nil {
+		return nil, err
+	}
+	values := map[string]string{}
+	if err := decodeRawValue(raw["values"], &values); err != nil {
+		return nil, err
+	}
+	return values, nil
+}
+
+// EnvSet записывает значения в .env.
+//
+// Возвращает признак «нужен перезапуск»: бэкенд читает эти переменные при
+// старте, и без перезапуска контейнера они не подействуют.
+func (c *Client) EnvSet(ctx context.Context, values map[string]string) (bool, error) {
+	raw, err := c.call(ctx, "env_set", map[string]any{"values": values})
+	if err != nil {
+		return false, err
+	}
+	restart, _ := raw["restart_required"].(bool)
+	return restart, nil
+}
+
+// OllamaModel — модель, установленная в Ollama.
+type OllamaModel struct {
+	Name     string `json:"name"`
+	Size     string `json:"size"`
+	Modified string `json:"modified"`
+}
+
+// OllamaJob — состояние загрузки модели.
+type OllamaJob struct {
+	State      string `json:"state"`
+	Model      string `json:"model"`
+	StartedAt  string `json:"started_at"`
+	FinishedAt string `json:"finished_at"`
+	Error      string `json:"error"`
+}
+
+// OllamaModels возвращает список моделей Ollama.
+func (c *Client) OllamaModels(ctx context.Context) ([]OllamaModel, error) {
+	raw, err := c.call(ctx, "ollama_models", nil)
+	if err != nil {
+		return nil, err
+	}
+	items, ok := raw["models"].([]any)
+	if !ok {
+		return []OllamaModel{}, nil
+	}
+	models := make([]OllamaModel, 0, len(items))
+	for _, item := range items {
+		var model OllamaModel
+		if err := decodeRawValue(item, &model); err != nil {
+			continue
+		}
+		models = append(models, model)
+	}
+	return models, nil
+}
+
+// OllamaPull запускает загрузку модели в фоне.
+func (c *Client) OllamaPull(ctx context.Context, model string) (*OllamaJob, error) {
+	raw, err := c.call(ctx, "ollama_pull", map[string]any{"model": model})
+	if err != nil {
+		return nil, err
+	}
+	job := &OllamaJob{}
+	if err := decodeRaw(raw, job); err != nil {
+		return nil, err
+	}
+	return job, nil
+}
+
+// OllamaStatus возвращает состояние загрузки модели.
+func (c *Client) OllamaStatus(ctx context.Context) (*OllamaJob, error) {
+	raw, err := c.call(ctx, "ollama_status", nil)
+	if err != nil {
+		return nil, err
+	}
+	job := &OllamaJob{}
+	if err := decodeRawValue(raw["job"], job); err != nil {
+		return nil, err
+	}
+	return job, nil
+}
+
 // decodeRaw разбирает ответ агента в структуру.
 func decodeRaw(raw map[string]any, target any) error {
 	return decodeRawValue(raw, target)

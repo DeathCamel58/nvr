@@ -12,6 +12,7 @@ import {
   CheckCircle2, Download, Hammer, Loader2, Play, RefreshCw, XCircle,
 } from 'lucide-react'
 import { useToast } from '../context/ToastContext'
+import LlmCard from './LlmCard'
 import {
   hostAPI, SERVICE_PROFILES,
   type ComposeContainer, type ComposeJob,
@@ -159,6 +160,8 @@ export default function ModelsPanel() {
 
   return (
     <>
+      <LlmCard />
+
       <div style={cardStyle}>
         <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 6 }}>
           <RefreshCw size={18} style={{ color: 'var(--accent)' }} />

@@ -1409,6 +1409,175 @@ def compose_ps(payload) -> dict:
     return {"ok": True, "containers": containers}
 
 
+# ------------------------------------------ настройки моделей (.env)
+
+
+# Ключи .env, которые можно менять из интерфейса.
+#
+# Белый список с проверкой формата: агент работает от root и пишет файл, из
+# которого поднимается весь стек. Произвольный ключ здесь означал бы
+# возможность подменить, например, пароль базы или путь к каталогу данных.
+ENV_EDITABLE = {
+    # Адрес OpenAI-совместимого сервера. Пусто — разбор запросов словарём.
+    "AI_LLM_BASE_URL": r"^https?://[A-Za-z0-9.:_/-]*$",
+    "AI_LLM_MODEL": r"^[A-Za-z0-9._:/-]{1,80}$",
+    "AI_LLM_TIMEOUT_SEC": r"^\d{1,3}$",
+    "AI_CAPTION_ENABLED": r"^(true|false)$",
+    "AI_CAPTION_MODEL": r"^[A-Za-z0-9._:/-]{1,80}$",
+}
+
+
+def read_env_file(path: Path) -> dict:
+    """Читает .env в словарь, не падая на комментариях и пустых строках."""
+    values = {}
+    try:
+        text = path.read_text(encoding="utf-8")
+    except OSError:
+        return values
+    for line in text.splitlines():
+        line = line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, value = line.split("=", 1)
+        values[key.strip()] = value.strip().strip('"').strip("'")
+    return values
+
+
+def env_get(payload) -> dict:
+    """Возвращает текущие значения редактируемых ключей.
+
+    Секретов здесь нет: адрес, имя модели и флаги. Поэтому значения
+    отдаются как есть — по ним страница рисует состояние.
+    """
+    values = read_env_file(Path(INSTALL_DIR_DEFAULT) / ".env")
+    out = {key: values.get(key, "") for key in ENV_EDITABLE}
+    return {"ok": True, "values": out}
+
+
+def env_set(payload) -> dict:
+    """Записывает значения в .env.
+
+    Проверяем и ключ (белый список), и формат значения: опечатка в адресе
+    или модели иначе всплывёт только после перезапуска, в журнале бэкенда.
+    """
+    raw = payload.get("values") or {}
+    if not isinstance(raw, dict):
+        return {"ok": False, "error": "некорректные значения"}
+
+    clean = {}
+    for key, value in raw.items():
+        key = str(key).strip()
+        pattern = ENV_EDITABLE.get(key)
+        if pattern is None:
+            return {"ok": False, "error": f"ключ нельзя менять из интерфейса: {key}"}
+        value = str(value).strip()
+        if not re.fullmatch(pattern, value):
+            return {"ok": False, "error": f"недопустимое значение для {key}"}
+        clean[key] = value
+
+    if not clean:
+        return {"ok": False, "error": "нечего сохранять"}
+
+    try:
+        env_upsert(Path(INSTALL_DIR_DEFAULT) / ".env", clean)
+    except OSError as exc:
+        return {"ok": False, "error": f"не удалось записать .env: {exc}"}
+
+    log.info("настройки моделей изменены: %s", ", ".join(sorted(clean)))
+    # Бэкенд читает эти значения при старте: без перезапуска они не
+    # подействуют, и страница говорит об этом прямо.
+    return {"ok": True, "restart_required": True, "values": env_get(payload)["values"]}
+
+
+def ollama_container() -> str:
+    """Имя контейнера Ollama, если он запущен.
+
+    Ищем по метке compose, а не по жёсткому имени: проект может называться
+    иначе (каталог установки), а имя контейнера зависит от него.
+    """
+    code, out, _ = run(
+        ["docker", "ps", "--filter", "label=com.docker.compose.service=ollama",
+         "--format", "{{.Names}}"],
+        timeout=15, check=False, env=docker_env(),
+    )
+    if code != 0:
+        return ""
+    for line in out.splitlines():
+        name = line.strip()
+        if name:
+            return name
+    return ""
+
+
+# Состояние загрузки модели: скачивание идёт минутами, запрос столько не живёт.
+_ollama_lock = threading.Lock()
+_ollama_state = {"state": "idle", "model": "", "started_at": "", "finished_at": "", "error": ""}
+
+
+def ollama_models(payload) -> dict:
+    """Список моделей в Ollama: имя, размер, когда изменена."""
+    container = ollama_container()
+    if not container:
+        return {"ok": False, "error": "Ollama не запущена (профиль llm выключен)"}
+
+    code, out, err = run(["docker", "exec", container, "ollama", "list"],
+                         timeout=30, check=False, env=docker_env())
+    if code != 0:
+        return {"ok": False, "error": err or out or "ollama list не выполнился"}
+
+    models = []
+    for line in out.splitlines()[1:]:
+        parts = line.split()
+        if len(parts) < 3:
+            continue
+        # Формат: NAME  ID  SIZE  MODIFIED (дата с пробелом — берём остаток).
+        models.append({
+            "name": parts[0],
+            "size": parts[2] + (parts[3] if len(parts) > 3 else ""),
+            "modified": " ".join(parts[4:]) if len(parts) > 4 else "",
+        })
+    return {"ok": True, "container": container, "models": models}
+
+
+def ollama_pull(payload) -> dict:
+    """Скачивает модель в фоне: загрузка идёт минутами."""
+    model = str(payload.get("model") or "").strip()
+    if not re.fullmatch(r"[A-Za-z0-9._:/-]{1,80}", model):
+        return {"ok": False, "error": "недопустимое имя модели"}
+    container = ollama_container()
+    if not container:
+        return {"ok": False, "error": "Ollama не запущена (профиль llm выключен)"}
+
+    with _ollama_lock:
+        if _ollama_state["state"] == "running":
+            return {"ok": False, "error": f"уже скачивается: {_ollama_state['model']}"}
+        _ollama_state.update(state="running", model=model,
+                             started_at=datetime.now().isoformat(timespec="seconds"),
+                             finished_at="", error="")
+
+    def worker() -> None:
+        code, out, err = run(["docker", "exec", container, "ollama", "pull", model],
+                             timeout=BUILD_TIMEOUT, check=False, env=docker_env())
+        with _ollama_lock:
+            _ollama_state["finished_at"] = datetime.now().isoformat(timespec="seconds")
+            if code == 0:
+                _ollama_state["state"] = "done"
+                log.info("модель скачана: %s", model)
+            else:
+                _ollama_state["state"] = "error"
+                _ollama_state["error"] = (err or out or f"код {code}").strip()[-500:]
+                log.error("не удалось скачать модель %s: %s", model, _ollama_state["error"])
+
+    threading.Thread(target=worker, daemon=True, name="ollama-pull").start()
+    return {"ok": True, "state": "running", "model": model}
+
+
+def ollama_status(payload) -> dict:
+    """Состояние загрузки модели."""
+    with _ollama_lock:
+        return {"ok": True, "job": dict(_ollama_state)}
+
+
 def git_repo_info(install_dir: str):
     """Собирает сведения о версии, установленной в каталоге.
 
@@ -1884,6 +2053,11 @@ HANDLERS = {
     "compose_pull": compose_pull,
     "compose_ps": compose_ps,
     "compose_status": compose_status,
+    "env_get": env_get,
+    "env_set": env_set,
+    "ollama_models": ollama_models,
+    "ollama_pull": ollama_pull,
+    "ollama_status": ollama_status,
     "ping": lambda payload: {"ok": True, "pong": True},
 }
 

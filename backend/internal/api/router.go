@@ -692,6 +692,12 @@ func NewRouter(cfg RouterConfig) *chi.Mux {
 			r.Post("/settings/host/compose/up", hostH.ComposeUp)
 			r.Post("/settings/host/compose/pull", hostH.ComposePull)
 
+			// Языковая модель: настройки в .env и модели в Ollama. Значения
+			// пишет агент на хосте — файл .env бэкенду недоступен.
+			r.Get("/settings/host/llm", hostH.HostLlm)
+			r.Patch("/settings/host/llm", hostH.HostLlmUpdate)
+			r.Post("/settings/host/llm/pull", hostH.HostLlmPull)
+
 			// Версия сервера и обновления из репозитория.
 			//
 			// Версию узнаём у агента на хосте: источник истины — git-коммит

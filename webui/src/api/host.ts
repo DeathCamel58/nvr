@@ -102,6 +102,34 @@ export const SERVICE_PROFILES: Record<string, string[]> = {
   proxy: ['tls'],
 }
 
+/** Модель, установленная в Ollama. */
+export interface OllamaModel {
+  name: string
+  size: string
+  modified: string
+}
+
+/** Состояние загрузки модели. */
+export interface OllamaJob {
+  state: string
+  model: string
+  started_at: string
+  finished_at: string
+  error: string
+}
+
+/**
+ * Состояние языковой модели: настройки в .env, что скачано, идёт ли
+ * загрузка. Значения читает и пишет агент на хосте — файл бэкенду недоступен.
+ */
+export interface HostLlmState {
+  available: boolean
+  values?: Record<string, string>
+  models: OllamaModel[]
+  job?: OllamaJob
+  error?: string
+}
+
 // Ответ на изменение сети: при ошибке бэкенд возвращает и текущее состояние,
 // чтобы оператор сразу видел, откатились настройки или нет.
 export interface NetworkUpdateResult {
@@ -139,4 +167,14 @@ export const hostAPI = {
     api.post<{ job: ComposeJob }>('/settings/host/compose/up', { services, profiles }),
   composePull: (services: string[]) =>
     api.post<{ job: ComposeJob }>('/settings/host/compose/pull', { services }),
+
+  // Языковая модель: настройки в .env и загрузка моделей в Ollama.
+  llmStatus: () => api.get<HostLlmState>('/settings/host/llm'),
+  llmUpdate: (values: Record<string, string>) =>
+    api.patch<{ values: Record<string, string>; restart_required: boolean }>(
+      '/settings/host/llm',
+      { values },
+    ),
+  llmPull: (model: string) =>
+    api.post<{ job: OllamaJob }>('/settings/host/llm/pull', { model }),
 }
