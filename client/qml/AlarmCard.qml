@@ -70,6 +70,26 @@ Item {
         return card.event.text ? card.event.text : qsTr("Событие")
     }
 
+    /**
+     * Поле события строкой.
+     *
+     * Поля без значения в событие не попадают вовсе, поэтому обращаться
+     * к ним напрямую нельзя: `undefined && …` даёт предупреждение
+     * «Unable to assign [undefined] to bool» и булево свойство остаётся
+     * неопределённым.
+     */
+    function textField(name) {
+        if (card.event === null) {
+            return ""
+        }
+        const value = card.event[name]
+        return value === undefined || value === null ? "" : String(value)
+    }
+
+    function captionText() { return card.textField("caption") }
+    function snapshotUrl() { return card.textField("snapshot_url") }
+    function cameraId() { return card.textField("camera_id") }
+
     /** Тревожные события подчёркиваем красным, остальные нейтрально. */
     function isAlarm() {
         if (card.event === null) {
@@ -138,11 +158,14 @@ Item {
             // Описание кадра зрячей моделью: приходит отдельным сообщением
             // потока через несколько секунд после тревоги, поэтому строка
             // есть не всегда.
+            //
+            // Сравнение через явное приведение: у события без описания
+            // поле не приходит вовсе, и `undefined && …` даёт предупреждение
+            // «Unable to assign [undefined] to bool».
             Label {
                 width: parent.width
-                visible: card.event !== null && card.event.caption
-                         && card.event.caption.length > 0
-                text: visible ? card.event.caption : ""
+                visible: card.captionText().length > 0
+                text: card.captionText()
                 color: "#9aa4b2"
                 font.pixelSize: 12
                 font.italic: true
@@ -156,9 +179,8 @@ Item {
             Image {
                 width: parent.width
                 height: width * 9 / 16
-                visible: card.event !== null && card.event.snapshot_url
-                         && card.event.snapshot_url.length > 0
-                source: visible ? Api.authorizedUrl(card.event.snapshot_url) : ""
+                visible: card.snapshotUrl().length > 0
+                source: visible ? Api.authorizedUrl(card.snapshotUrl()) : ""
                 fillMode: Image.PreserveAspectCrop
                 cache: false
             }
@@ -167,10 +189,9 @@ Item {
                 spacing: 8
 
                 Button {
-                    visible: card.event !== null && card.event.camera_id
-                             && card.event.camera_id.length > 0
+                    visible: card.event !== null && card.cameraId().length > 0
                     text: qsTr("Открыть")
-                    onClicked: card.openCamera(card.event.camera_id,
+                    onClicked: card.openCamera(card.cameraId(),
                                                card.event.camera_name || "")
                 }
 
