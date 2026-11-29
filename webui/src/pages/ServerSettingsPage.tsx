@@ -5,9 +5,11 @@ import { useToast } from '../context/ToastContext'
 import LanguageCard from '../components/LanguageCard'
 import UpdatesPanel from '../components/UpdatesPanel'
 import ConfigTransferPanel from '../components/ConfigTransferPanel'
+import ModelsPanel from '../components/ModelsPanel'
 import {
   Clock, Network, Server, Loader2, Save, RefreshCw, CheckCircle2, XCircle,
   AlertTriangle, Wifi, Globe, Info, ShieldAlert, Timer, Download, ArrowLeftRight,
+  Boxes,
 } from 'lucide-react'
 
 const cardStyle: React.CSSProperties = {
@@ -87,7 +89,7 @@ export default function ServerSettingsPage() {
   const [status, setStatus] = useState<HostStatus | null>(null)
   const [loading, setLoading] = useState(true)
   // Какая вкладка открыта: общие настройки, обновления или перенос.
-  const [tab, setTab] = useState<'general' | 'updates' | 'transfer'>('general')
+  const [tab, setTab] = useState<'general' | 'updates' | 'models' | 'transfer'>('general')
   const [zones, setZones] = useState<string[]>([])
   const [savingTime, setSavingTime] = useState(false)
   const [savingNet, setSavingNet] = useState(false)
@@ -304,6 +306,14 @@ export default function ServerSettingsPage() {
           {t('serverPage.tabUpdates')}
         </button>
         <button
+          onClick={() => setTab('models')}
+          className={tab === 'models' ? 'btn btn-primary' : 'btn'}
+          style={{ display: 'flex', alignItems: 'center', gap: 6 }}
+        >
+          <Boxes size={15} />
+          {t('serverPage.tabModels')}
+        </button>
+        <button
           onClick={() => setTab('transfer')}
           className={tab === 'transfer' ? 'btn btn-primary' : 'btn'}
           style={{ display: 'flex', alignItems: 'center', gap: 6 }}
@@ -315,6 +325,8 @@ export default function ServerSettingsPage() {
 
       {tab === 'updates' ? (
         <UpdatesPanel />
+      ) : tab === 'models' ? (
+        <ModelsPanel />
       ) : tab === 'transfer' ? (
         <ConfigTransferPanel />
       ) : (

@@ -225,6 +225,140 @@ func (c *Client) SetServerMode(ctx context.Context, enabled bool) error {
 	return err
 }
 
+// ComposeJob — состояние сборки или запуска контейнеров.
+//
+// Сборка образов занимает минуты, поэтому агент запускает её в фоне и
+// сразу отвечает, а ход работы отдаёт отдельным действием. Здесь те же
+// поля, что в ответе агента: страница моделей показывает их как есть.
+type ComposeJob struct {
+	// State: idle, running, done, error.
+	State      string   `json:"state"`
+	Action     string   `json:"action"`
+	Services   []string `json:"services"`
+	Step       string   `json:"step"`
+	StartedAt  string   `json:"started_at"`
+	FinishedAt string   `json:"finished_at"`
+	Error      string   `json:"error"`
+	// Output — последние строки вывода compose: по ним видно, где
+	// остановилась сборка, без доступа к журналу службы на хосте.
+	Output string `json:"output"`
+}
+
+// ComposeContainer — контейнер стека.
+type ComposeContainer struct {
+	Service string `json:"service"`
+	Name    string `json:"name"`
+	State   string `json:"state"`
+	Status  string `json:"status"`
+	Image   string `json:"image"`
+}
+
+// composeStart запускает действие compose, которое агент выполняет в фоне.
+func (c *Client) composeStart(ctx context.Context, action, key string, payload map[string]any) (*ComposeJob, error) {
+	raw, err := c.call(ctx, action, payload)
+	if err != nil {
+		return nil, err
+	}
+	job := &ComposeJob{}
+	if err := decodeRaw(raw, job); err != nil {
+		return nil, err
+	}
+	// Агент отвечает на запуск полями верхнего уровня, а не объектом job:
+	// так ответ короче, и состояние всё равно читается отдельно.
+	if job.State == "" {
+		job.State = stringValue(raw["state"])
+	}
+	if job.Action == "" {
+		job.Action = key
+	}
+	return job, nil
+}
+
+// ComposeBuild пересобирает образы указанных сервисов.
+func (c *Client) ComposeBuild(ctx context.Context, services []string) (*ComposeJob, error) {
+	return c.composeStart(ctx, "compose_build", "build", map[string]any{"services": services})
+}
+
+// ComposeUp поднимает контейнеры указанных сервисов.
+func (c *Client) ComposeUp(ctx context.Context, services, profiles []string) (*ComposeJob, error) {
+	return c.composeStart(ctx, "compose_up", "up", map[string]any{
+		"services": services, "profiles": profiles,
+	})
+}
+
+// ComposePull скачивает свежие образы указанных сервисов.
+func (c *Client) ComposePull(ctx context.Context, services []string) (*ComposeJob, error) {
+	return c.composeStart(ctx, "compose_pull", "pull", map[string]any{"services": services})
+}
+
+// ComposeStatus возвращает состояние текущей сборки или запуска.
+func (c *Client) ComposeStatus(ctx context.Context) (*ComposeJob, error) {
+	raw, err := c.call(ctx, "compose_status", nil)
+	if err != nil {
+		return nil, err
+	}
+	job := &ComposeJob{}
+	// Состояние приходит вложенным в job: на запуске — поля верхнего
+	// уровня, при чтении — объект. Разбираем оба вида одним способом.
+	if inner, ok := raw["job"]; ok {
+		if err := decodeRawValue(inner, job); err != nil {
+			return nil, err
+		}
+		return job, nil
+	}
+	if err := decodeRaw(raw, job); err != nil {
+		return nil, err
+	}
+	return job, nil
+}
+
+// ComposeContainers возвращает список контейнеров стека.
+func (c *Client) ComposeContainers(ctx context.Context) ([]ComposeContainer, error) {
+	raw, err := c.call(ctx, "compose_ps", nil)
+	if err != nil {
+		return nil, err
+	}
+	items, ok := raw["containers"].([]any)
+	if !ok {
+		// Пустой список и отсутствие поля означают одно и то же: сервисов
+		// нет. Ошибкой это не считаем — стек мог быть остановлен целиком.
+		return []ComposeContainer{}, nil
+	}
+	containers := make([]ComposeContainer, 0, len(items))
+	for _, item := range items {
+		var container ComposeContainer
+		if err := decodeRawValue(item, &container); err != nil {
+			continue
+		}
+		containers = append(containers, container)
+	}
+	return containers, nil
+}
+
+// decodeRaw разбирает ответ агента в структуру.
+func decodeRaw(raw map[string]any, target any) error {
+	return decodeRawValue(raw, target)
+}
+
+// decodeRawValue разбирает значение любого вида (объект ответа или элемент
+// списка) в структуру через JSON: так не нужно вручную приводить типы.
+func decodeRawValue(value any, target any) error {
+	data, err := json.Marshal(value)
+	if err != nil {
+		return err
+	}
+	if err := json.Unmarshal(data, target); err != nil {
+		return fmt.Errorf("не удалось разобрать ответ агента: %w", err)
+	}
+	return nil
+}
+
+// stringValue достаёт строку из необязательного поля ответа.
+func stringValue(value any) string {
+	text, _ := value.(string)
+	return text
+}
+
 // Address — адрес интерфейса с маской.
 type Address struct {
 	Address string `json:"address"`

@@ -67,6 +67,41 @@ export interface TimezoneList {
   zones: string[]
 }
 
+/** Контейнер стека: что запущено и из какого образа. */
+export interface ComposeContainer {
+  service: string
+  name: string
+  state: string
+  status: string
+  image: string
+}
+
+/**
+ * Состояние сборки или запуска.
+ *
+ * Сборка длится минуты, поэтому сервер отвечает сразу, а ход работы
+ * читается опросом: state = running | done | error | idle.
+ */
+export interface ComposeJob {
+  state: string
+  action: string
+  services: string[]
+  step: string
+  started_at: string
+  finished_at: string
+  error: string
+  output: string
+}
+
+/** Профили compose, которые нужны сервисам вне базового набора. */
+export const SERVICE_PROFILES: Record<string, string[]> = {
+  'ai-detector': ['detection'],
+  'frame-publisher': ['detection'],
+  minio: ['minio'],
+  asterisk: ['sip'],
+  proxy: ['tls'],
+}
+
 // Ответ на изменение сети: при ошибке бэкенд возвращает и текущее состояние,
 // чтобы оператор сразу видел, откатились настройки или нет.
 export interface NetworkUpdateResult {
@@ -88,4 +123,20 @@ export const hostAPI = {
     api.patch<NetworkUpdateResult>('/settings/host/network', data, { timeout: 180000 }),
 
   timezones: () => api.get<TimezoneList>('/settings/host/timezones'),
+
+  // Управление сервисами стека. Всё выполняет агент на хосте: у бэкенда
+  // нет доступа к docker. Действия асинхронные — сервер сразу отвечает
+  // состоянием running, а итог читается через composeStatus.
+  composeContainers: () =>
+    api.get<{ available: boolean; containers: ComposeContainer[] }>(
+      '/settings/host/compose/containers',
+    ),
+  composeStatus: () =>
+    api.get<{ available: boolean; job: ComposeJob }>('/settings/host/compose/status'),
+  composeBuild: (services: string[]) =>
+    api.post<{ job: ComposeJob }>('/settings/host/compose/build', { services }),
+  composeUp: (services: string[], profiles: string[] = []) =>
+    api.post<{ job: ComposeJob }>('/settings/host/compose/up', { services, profiles }),
+  composePull: (services: string[]) =>
+    api.post<{ job: ComposeJob }>('/settings/host/compose/pull', { services }),
 }

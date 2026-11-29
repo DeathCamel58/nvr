@@ -678,6 +678,17 @@ func NewRouter(cfg RouterConfig) *chi.Mux {
 			r.Patch("/settings/host/network", hostH.UpdateNetwork)
 			r.Get("/settings/host/timezones", hostH.Timezones)
 
+			// Управление сервисами стека: список контейнеров, сборка,
+			// запуск и загрузка образов. Выполняет агент на хосте — у
+			// бэкенда нет доступа к docker. Действия асинхронные: сборка
+			// занимает минуты, поэтому ответ приходит сразу, а ход работы
+			// читается отдельным запросом.
+			r.Get("/settings/host/compose/containers", hostH.ComposeContainers)
+			r.Get("/settings/host/compose/status", hostH.ComposeStatus)
+			r.Post("/settings/host/compose/build", hostH.ComposeBuild)
+			r.Post("/settings/host/compose/up", hostH.ComposeUp)
+			r.Post("/settings/host/compose/pull", hostH.ComposePull)
+
 			// Версия сервера и обновления из репозитория.
 			//
 			// Версию узнаём у агента на хосте: источник истины — git-коммит

@@ -1186,6 +1186,229 @@ def compose_command():
     return []
 
 
+# ------------------------------------------------- управление сервисами
+
+
+# Разрешённые сервисы и профили compose.
+#
+# Белый список, а не произвольные аргументы: действия вызываются из
+# интерфейса, а агент работает от root. Опечатка в имени сервиса не должна
+# превращаться в возможность запустить на хосте что угодно.
+COMPOSE_SERVICES = (
+    "backend", "webui", "postgres", "nats", "go2rtc",
+    "rtsp-proxy", "ai-detector", "frame-publisher",
+    "minio", "asterisk", "proxy",
+)
+COMPOSE_PROFILES = ("detection", "minio", "sip", "tls")
+
+# Состояние текущей сборки или запуска. Сборка длится минуты, поэтому
+# запрос не держим открытым: действие запускает работу в фоне и сразу
+# отвечает, а ход и итог интерфейс читает отдельным запросом.
+_compose_lock = threading.Lock()
+_compose_state = {
+    "state": "idle",
+    "action": "",
+    "services": [],
+    "step": "",
+    "started_at": "",
+    "finished_at": "",
+    "error": "",
+    "output": "",
+}
+
+
+def _compose_services(payload) -> tuple[list[str], str]:
+    """Проверяет список сервисов из запроса по белому списку."""
+    raw = payload.get("services") or []
+    if isinstance(raw, str):
+        raw = [raw]
+    services = []
+    for name in raw:
+        name = str(name).strip()
+        if not name:
+            continue
+        if name not in COMPOSE_SERVICES:
+            return [], f"неизвестный сервис: {name}"
+        if name not in services:
+            services.append(name)
+    return services, ""
+
+
+def _compose_profiles(payload) -> tuple[list[str], str]:
+    """Проверяет профили compose по белому списку."""
+    raw = payload.get("profiles") or []
+    if isinstance(raw, str):
+        raw = [raw]
+    profiles = []
+    for name in raw:
+        name = str(name).strip()
+        if not name:
+            continue
+        if name not in COMPOSE_PROFILES:
+            return [], f"неизвестный профиль: {name}"
+        if name not in profiles:
+            profiles.append(name)
+    return profiles, ""
+
+
+def _compose_start(kind: str, args: list[str], services: list[str],
+                   step: str) -> dict:
+    """Запускает команду compose в фоне и возвращает управление сразу.
+
+    Почему в фоне. Сборка образов на этом сервере занимает от четверти часа
+    до получаса, а браузерный запрос столько не живёт. Фоновый поток пишет
+    итог в _compose_state, интерфейс читает его действием compose_status.
+    """
+    global _compose_state
+
+    with _compose_lock:
+        if _compose_state["state"] == "running":
+            return {"ok": False,
+                    "error": f"уже выполняется: {_compose_state['action']}",
+                    "state": _compose_state["state"]}
+        started_at = datetime.now().isoformat(timespec="seconds")
+        _compose_state = {
+            "state": "running",
+            "action": kind,
+            "services": services,
+            "step": step,
+            "started_at": started_at,
+            "finished_at": "",
+            "error": "",
+            "output": "",
+        }
+
+    def worker() -> None:
+        global _compose_state
+        code, out, err = run(args, timeout=BUILD_TIMEOUT, check=False,
+                             cwd=INSTALL_DIR_DEFAULT, env=docker_env())
+        tail = "\n".join((out + "\n" + err).splitlines()[-40:])
+        with _compose_lock:
+            _compose_state["finished_at"] = datetime.now().isoformat(timespec="seconds")
+            _compose_state["output"] = tail
+            if code == 0:
+                _compose_state["state"] = "done"
+                _compose_state["step"] = "готово"
+                log.info("%s завершено: %s", kind, ", ".join(services) or "все")
+            else:
+                _compose_state["state"] = "error"
+                _compose_state["step"] = f"ошибка (код {code})"
+                _compose_state["error"] = tail or f"команда завершилась с кодом {code}"
+                log.error("%s не удалось: %s", kind, tail)
+
+    threading.Thread(target=worker, daemon=True, name=f"compose-{kind}").start()
+    # Состояние отдаём сразу вместе с ответом: интерфейс не должен ждать
+    # отдельного запроса, чтобы показать шаг и время начала.
+    return {"ok": True, "state": "running", "action": kind,
+            "services": services, "step": step, "started_at": started_at}
+
+
+def compose_build(payload) -> dict:
+    """Пересобирает образы выбранных сервисов."""
+    services, error = _compose_services(payload)
+    if error:
+        return {"ok": False, "error": error}
+    compose = compose_command()
+    if not compose:
+        return {"ok": False, "error": "docker compose не найден на этом хосте"}
+
+    args = compose + ["build"] + services
+    step = "сборка образов" + (f": {', '.join(services)}" if services else "")
+    return _compose_start("build", args, services, step)
+
+
+def compose_up(payload) -> dict:
+    """Поднимает контейнеры выбранных сервисов.
+
+    Профили передаются явно: без них compose не тронет сервисы, которые
+    объявлены под профилем (детекция, MinIO, SIP, TLS), и «поднять всё» из
+    интерфейса не подняло бы половину стека.
+    """
+    services, error = _compose_services(payload)
+    if error:
+        return {"ok": False, "error": error}
+    profiles, error = _compose_profiles(payload)
+    if error:
+        return {"ok": False, "error": error}
+    compose = compose_command()
+    if not compose:
+        return {"ok": False, "error": "docker compose не найден на этом хосте"}
+
+    args = compose
+    for profile in profiles:
+        args += ["--profile", profile]
+    args += ["up", "-d", "--remove-orphans"] + services
+    step = "запуск контейнеров" + (f": {', '.join(services)}" if services else "")
+    return _compose_start("up", args, services, step)
+
+
+def compose_pull(payload) -> dict:
+    """Скачивает свежие образы выбранных сервисов."""
+    services, error = _compose_services(payload)
+    if error:
+        return {"ok": False, "error": error}
+    compose = compose_command()
+    if not compose:
+        return {"ok": False, "error": "docker compose не найден на этом хосте"}
+
+    step = "загрузка образов" + (f": {', '.join(services)}" if services else "")
+    return _compose_start("pull", compose + ["pull"] + services, services, step)
+
+
+def compose_status(payload) -> dict:
+    """Возвращает состояние текущей сборки/запуска."""
+    with _compose_lock:
+        return {"ok": True, "job": dict(_compose_state)}
+
+
+def compose_ps(payload) -> dict:
+    """Список контейнеров стека: имя, сервис, состояние, образ.
+
+    `docker compose ps --format json` в новых версиях печатает по объекту
+    на строку, в старых — массив. Разбираем оба вида: иначе страница
+    моделей пустела бы на части установок.
+    """
+    compose = compose_command()
+    if not compose:
+        return {"ok": False, "error": "docker compose не найден на этом хосте"}
+    if not os.path.isdir(INSTALL_DIR_DEFAULT):
+        return {"ok": False, "error": f"каталог установки не найден: {INSTALL_DIR_DEFAULT}"}
+
+    code, out, err = run(compose + ["ps", "--all", "--format", "json"],
+                         timeout=60, check=False, cwd=INSTALL_DIR_DEFAULT,
+                         env=docker_env())
+    if code != 0:
+        return {"ok": False, "error": err or out or "docker compose ps не выполнился"}
+
+    items = []
+    text = out.strip()
+    try:
+        parsed = json.loads(text) if text else []
+        if isinstance(parsed, dict):
+            parsed = [parsed]
+        items = parsed if isinstance(parsed, list) else []
+    except json.JSONDecodeError:
+        for line in text.splitlines():
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                items.append(json.loads(line))
+            except json.JSONDecodeError:
+                continue
+
+    containers = []
+    for item in items:
+        containers.append({
+            "service": item.get("Service", ""),
+            "name": item.get("Name", ""),
+            "state": item.get("State", ""),
+            "status": item.get("Status", ""),
+            "image": item.get("Image", ""),
+        })
+    return {"ok": True, "containers": containers}
+
+
 def git_repo_info(install_dir: str):
     """Собирает сведения о версии, установленной в каталоге.
 
@@ -1656,6 +1879,11 @@ HANDLERS = {
     "update_status": update_status,
     "turn_cert_issue": turn_cert_issue,
     "detection_restart": restart_detection,
+    "compose_build": compose_build,
+    "compose_up": compose_up,
+    "compose_pull": compose_pull,
+    "compose_ps": compose_ps,
+    "compose_status": compose_status,
     "ping": lambda payload: {"ok": True, "pong": True},
 }
 
