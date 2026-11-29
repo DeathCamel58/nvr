@@ -124,6 +124,12 @@ type chatRequest struct {
 	Temperature float64       `json:"temperature"`
 	// Stream выключен: ответ нужен целиком и сразу.
 	Stream bool `json:"stream"`
+	// MaxTokens ограничивает ответ. Без него модель на картинке склонна
+	// «растекаться»: в замере описание кадра ушло на 2950 токенов и
+	// минуту работы вместо секунды, а очередь подписей всё это время
+	// стоит. Значение с запасом к нашим заданиям (разбор — JSON на
+	// десяток полей, описание — одно предложение).
+	MaxTokens int `json:"max_tokens,omitempty"`
 }
 
 type chatMessage struct {
@@ -160,6 +166,9 @@ func (c *Client) ParseQuery(ctx context.Context, query string) (*Parsed, error) 
 		// Ноль — детерминированный ответ: разбор запроса не место
 		// для творчества.
 		Temperature: 0,
+		// Ответ — короткий JSON; если модель начнёт пояснять, лучше
+		// оборвать её, чем ждать таймаута.
+		MaxTokens: 256,
 	})
 	if err != nil {
 		return nil, err
@@ -256,6 +265,10 @@ func (c *Client) CaptionImage(ctx context.Context, jpeg []byte, model string) (s
 		}},
 		"temperature": 0,
 		"stream":      false,
+		// Одно предложение по заданию — 80 токенов с большим запасом.
+		// Без ограничения модель повторяется и считает минуту вместо
+		// секунды.
+		"max_tokens": 80,
 	})
 	if err != nil {
 		return "", err
