@@ -104,9 +104,11 @@ func (r *EventRepo) List(ctx context.Context, cameraID *uuid.UUID, cameraIDs []u
 		e.bbox, e.track_id, COALESCE(e.snapshot_path,''), COALESCE(e.thumbnail_path,''),
 		COALESCE(e.metadata,'{}'),
 		COALESCE(c.name, '') as camera_name,
-		COALESCE(e.match_type,'unknown'), e.matched_id, COALESCE(e.matched_name,'')
+		COALESCE(e.match_type,'unknown'), e.matched_id, COALESCE(e.matched_name,''),
+		COALESCE(ec.text, '')
 		FROM detection_events e
-		LEFT JOIN cameras c ON c.id = e.camera_id ` + where +
+		LEFT JOIN cameras c ON c.id = e.camera_id
+		LEFT JOIN event_captions ec ON ec.event_id = e.id ` + where +
 		` ORDER BY e.timestamp DESC LIMIT $` + itoa(argIdx) + ` OFFSET $` + itoa(argIdx+1)
 	args = append(args, pageSize, offset)
 
@@ -122,7 +124,8 @@ func (r *EventRepo) List(ctx context.Context, cameraID *uuid.UUID, cameraIDs []u
 		var bbox, metadata []byte
 		if err := rows.Scan(&ev.ID, &ev.CameraID, &ev.Timestamp, &ev.ObjectClass,
 			&ev.Confidence, &bbox, &ev.TrackID, &ev.SnapshotPath, &ev.ThumbnailPath,
-			&metadata, &ev.CameraName, &ev.MatchType, &ev.MatchedID, &ev.MatchedName); err != nil {
+			&metadata, &ev.CameraName, &ev.MatchType, &ev.MatchedID, &ev.MatchedName,
+			&ev.Caption); err != nil {
 			// Ошибку не глотаем молча: без лога причина «пустого списка»
 			// при ненулевом total неочевидна.
 			log.Warn().Err(err).Msg("не удалось прочитать событие детекции")
@@ -166,13 +169,16 @@ func (r *EventRepo) GetByID(ctx context.Context, id uuid.UUID) (*domain.Detectio
 		e.bbox, e.track_id, COALESCE(e.snapshot_path,''), COALESCE(e.thumbnail_path,''),
 		COALESCE(e.metadata,'{}'),
 		COALESCE(c.name, '') as camera_name,
-		COALESCE(e.match_type,'unknown'), e.matched_id, COALESCE(e.matched_name,'')
+		COALESCE(e.match_type,'unknown'), e.matched_id, COALESCE(e.matched_name,''),
+		COALESCE(ec.text, '')
 		FROM detection_events e
 		LEFT JOIN cameras c ON c.id = e.camera_id
+		LEFT JOIN event_captions ec ON ec.event_id = e.id
 		WHERE e.id = $1
 	`, id).Scan(&ev.ID, &ev.CameraID, &ev.Timestamp, &ev.ObjectClass,
 		&ev.Confidence, &bbox, &ev.TrackID, &ev.SnapshotPath, &ev.ThumbnailPath,
-		&metadata, &ev.CameraName, &ev.MatchType, &ev.MatchedID, &ev.MatchedName)
+		&metadata, &ev.CameraName, &ev.MatchType, &ev.MatchedID, &ev.MatchedName,
+		&ev.Caption)
 	if err != nil {
 		return nil, err
 	}

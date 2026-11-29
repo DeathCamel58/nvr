@@ -157,6 +157,12 @@ export default function EventsScreen({ onBack }: { onBack: () => void }) {
                 : ''}
             </Text>
 
+            {item.caption ? (
+              <Text style={styles.caption} numberOfLines={3}>
+                {item.caption}
+              </Text>
+            ) : null}
+
             {describeMatch(item) ? (
               <Text style={styles.match} numberOfLines={1}>
                 {describeMatch(item)}
@@ -226,6 +232,15 @@ const styles = StyleSheet.create({
   time: { fontSize: 13, color: colors.textSecondary },
   details: { fontSize: 13, color: colors.textSecondary },
   match: { fontSize: 13, color: colors.primary },
+  // Описание кадра: второстепенный текст, но до трёх строк — по нему
+  // оператор понимает, что именно произошло, без открытия снимка.
+  caption: {
+    marginTop: spacing.xs,
+    fontSize: 12,
+    lineHeight: 16,
+    color: colors.textSecondary,
+    fontStyle: 'italic',
+  },
   snapshot: {
     marginTop: spacing.xs,
     width: '100%',

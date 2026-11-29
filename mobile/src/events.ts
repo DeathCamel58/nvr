@@ -26,6 +26,13 @@ export interface DetectionEvent {
   /** Причина события: object, line, face, plate, audio, camera. */
   trigger_type?: string;
   matched_name?: string;
+  /**
+   * Описание кадра зрячей моделью на сервере.
+   *
+   * Есть только когда подписи включены и модель успела обработать событие:
+   * пустая строка — нормальное состояние, а не ошибка.
+   */
+  caption?: string;
   metadata?: Record<string, unknown>;
 }
 

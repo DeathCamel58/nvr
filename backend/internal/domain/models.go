@@ -20,7 +20,7 @@ const CameraOSDKey = "osd"
 // перекодируется.
 type CameraOSD struct {
 	// Enabled — общий выключатель наложения для этой камеры.
-	Enabled bool `json:"enabled"`
+	Enabled  bool `json:"enabled"`
 	ShowName bool `json:"show_name"`
 	ShowTime bool `json:"show_time"`
 	// ShowBoxes — рисовать рамки объектов. Сами события при этом пишутся
@@ -196,6 +196,9 @@ type DetectionEvent struct {
 	MatchType   MatchType  `json:"match_type"`
 	MatchedID   *uuid.UUID `json:"matched_id,omitempty"`
 	MatchedName string     `json:"matched_name,omitempty"`
+	// Caption — описание кадра зрячей моделью. Пусто, если подписи
+	// выключены или модель ещё не обработала событие.
+	Caption string `json:"caption,omitempty"`
 }
 
 // ACSEvent — событие СКУД

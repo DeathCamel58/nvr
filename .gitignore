@@ -15,6 +15,7 @@ backend/server
 *.pt
 # Записи и снапшоты
 recordings/
+snapshots/
 backups/
 # Логи
 *.log

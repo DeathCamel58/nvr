@@ -1,0 +1,20 @@
+// Убирает репозиторий снапшотов Sonatype из сборки.
+//
+// Плагин React Native всегда добавляет
+// https://oss.sonatype.org/content/repositories/snapshots первым в списке
+// репозиториев — «для тех, кто на nightly-сборках». На серверах без
+// свободного доступа к Sonatype это превращается в минуты таймаутов на
+// каждый модуль, а после первого отказа Gradle отключает репозиторий и
+// сборка падает с «Could not resolve androidx…».
+//
+// Мы используем стабильные версии RN, снапшоты не нужны: Google Maven и
+// Maven Central содержат всё, что требуется. Скрипт подключается как
+// init-скрипт Gradle (init.d), поэтому действует на все проекты сборки.
+gradle.projectsEvaluated {
+    allprojects {
+        repositories.removeAll { repo ->
+            repo instanceof org.gradle.api.artifacts.repositories.MavenArtifactRepository &&
+                repo.url.toString().contains('oss.sonatype.org')
+        }
+    }
+}
