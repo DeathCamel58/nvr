@@ -1988,7 +1988,7 @@ export default {
     semanticScore: 'Similarity: {{score}}%',
     semanticSimilar: 'Similar',
     semanticSimilarHint: 'Find other frames similar to this one',
-    semanticLexicalHint: 'Matched by exact attributes: class, colour, plate',
+    semanticLexicalHint: 'Matched by exact attributes: class, colour, plate, frame caption',
     semanticColorRelaxed: 'No colour matches found — the search ran without the colour filter.',
     semanticParsedBy: 'Query parsed by {{source}}',
     semanticParsed_llm: 'the language model',

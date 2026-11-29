@@ -154,9 +154,12 @@ func TestWhereColorCondition(t *testing.T) {
 	if !strings.Contains(condition, " AND ") {
 		t.Errorf("цвет должен быть обязательным условием: %s", condition)
 	}
-	// Класс, цвет и шаблон текста.
-	if len(args) != 3 {
-		t.Errorf("аргументов %d, ожидалось 3", len(args))
+	// Класс, цвет, шаблон текста и запрос к полнотекстовому индексу подписей.
+	if len(args) != 4 {
+		t.Errorf("аргументов %d, ожидалось 4", len(args))
+	}
+	if !strings.Contains(condition, "event_captions") {
+		t.Errorf("в условии нет поиска по описаниям кадров: %s", condition)
 	}
 }
 

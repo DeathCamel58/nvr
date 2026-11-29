@@ -1497,6 +1497,24 @@ export default function RecordingsPage() {
                   <div style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                     {match.camera_name}
                   </div>
+                  {match.caption && (
+                    <div
+                      title={match.caption}
+                      style={{
+                        marginTop: 2,
+                        // Две строки описания: в карточку шириной 148 px
+                        // больше не влезает, а обрезать по одному слову
+                        // бессмысленно.
+                        display: '-webkit-box',
+                        WebkitLineClamp: 2,
+                        WebkitBoxOrient: 'vertical',
+                        overflow: 'hidden',
+                        fontStyle: 'italic',
+                      }}
+                    >
+                      {match.caption}
+                    </div>
+                  )}
                   <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 4 }}>
                     <span>{match.object_class}{match.score > 0 ? ` · ${Math.round(match.score * 100)}%` : ''}</span>
                     <button

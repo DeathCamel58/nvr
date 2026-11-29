@@ -1824,7 +1824,7 @@ export default {
     semanticScore: '相似度：{{score}}%',
     semanticSimilar: '相似',
     semanticSimilarHint: '查找与此画面相似的其他画面',
-    semanticLexicalHint: '按精确属性匹配：类别、颜色、车牌',
+    semanticLexicalHint: '按精确属性匹配：类别、颜色、车牌、画面描述',
     semanticColorRelaxed: '没有颜色匹配——已忽略颜色筛选。',
     semanticParsedBy: '查询解析：{{source}}',
     semanticParsed_llm: '语言模型',

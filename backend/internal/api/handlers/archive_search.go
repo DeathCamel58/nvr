@@ -192,6 +192,16 @@ func (s archiveSearch) where(alias string, nextArg int) (string, []any) {
 	args = append(args, pattern)
 	nextArg++
 
+	// Текст ищем ещё и по описаниям кадров: «женщина в красном платье»
+	// может быть найдена словами, которых нет в классе и цвете. Запрос
+	// к полнотекстовому индексу с русской морфологией — поэтому падежи
+	// совпадают.
+	captionPlaceholder := nextArg
+	anyParts = append(anyParts, "EXISTS (SELECT 1 FROM event_captions ec WHERE ec.event_id = "+
+		alias+"id AND ec.fts @@ websearch_to_tsquery('russian', $"+strconv.Itoa(captionPlaceholder)+"))")
+	args = append(args, s.Query)
+	nextArg++
+
 	condition := "(" + strings.Join(anyParts, " OR ") + ")"
 
 	// Цвет и класс вместе — цвет становится обязательным поверх всего

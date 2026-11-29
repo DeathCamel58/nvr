@@ -249,6 +249,11 @@ services:
       LLM_MODEL: "${AI_LLM_MODEL:-qwen2.5:3b-instruct}"
       LLM_API_KEY: "${AI_LLM_API_KEY:-}"
       LLM_TIMEOUT_SEC: "${AI_LLM_TIMEOUT_SEC:-25}"
+      # Описания событий зрячей моделью (подписи к кадрам). По умолчанию
+      # выключены: без видеокарты одна подпись занимает секунды и отнимает
+      # их у детекции. Включаются вместе с профилем llm.
+      CAPTION_ENABLED: "${AI_CAPTION_ENABLED:-false}"
+      CAPTION_MODEL: "${AI_CAPTION_MODEL:-qwen2.5vl:3b}"
       # Медиасервер go2rtc. API — регистрация и проверка потоков, RTSP —
       # откуда берётся звук камер для перекодирования.
       GO2RTC_API: "http://localhost:1984"

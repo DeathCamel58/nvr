@@ -2020,7 +2020,7 @@ export default {
     semanticScore: 'Сходство: {{score}}%',
     semanticSimilar: 'Похожие',
     semanticSimilarHint: 'Найти другие кадры, похожие на этот',
-    semanticLexicalHint: 'Найдено по точным признакам: класс, цвет, номер',
+    semanticLexicalHint: 'Найдено по точным признакам: класс, цвет, номер, описание кадра',
     semanticColorRelaxed: 'Совпадений по цвету не нашлось — поиск выполнен без учёта цвета.',
     semanticParsedBy: 'Запрос разобран: {{source}}',
     semanticParsed_llm: 'языковой моделью',

@@ -25,6 +25,11 @@ type Config struct {
 	// LLMTimeoutSec — сколько ждать ответа модели. Поиск не должен
 	// зависать, пока модель загружается.
 	LLMTimeoutSec int
+	// CaptionEnabled включает описания событий зрячей моделью: по ним
+	// работает полнотекстовый поиск («женщина в красном платье»).
+	// Требует видеокарты и отдельной загрузки модели.
+	CaptionEnabled bool
+	CaptionModel   string
 	// Go2rtcAPI — адрес API медиасервера go2rtc (регистрация потоков,
 	// список, статус). Со схемой: запросы идут через net/http.
 	Go2rtcAPI string
@@ -153,6 +158,10 @@ func Load() (*Config, error) {
 		LLMModel:      envStr("LLM_MODEL", "qwen2.5:3b-instruct"),
 		LLMAPIKey:     envStr("LLM_API_KEY", ""),
 		LLMTimeoutSec: envInt("LLM_TIMEOUT_SEC", 25),
+		// Подписи к событиям. По умолчанию выключены: без видеокарты
+		// одна подпись занимает секунды и отнимает её у детекции.
+		CaptionEnabled: envBool("CAPTION_ENABLED", false),
+		CaptionModel:   envStr("CAPTION_MODEL", "qwen2.5vl:3b"),
 		// Медиасервер: go2rtc вместо go2rtc (см. plans/go2rtc-migration.md).
 		//
 		// API и RTSP — два разных порта: по API бэкенд регистрирует потоки,

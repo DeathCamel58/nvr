@@ -19,6 +19,7 @@ import (
 	"github.com/nvr/backend/internal/api"
 	"github.com/nvr/backend/internal/api/handlers"
 	"github.com/nvr/backend/internal/cameraevents"
+	"github.com/nvr/backend/internal/caption"
 	"github.com/nvr/backend/internal/config"
 	"github.com/nvr/backend/internal/domain"
 	"github.com/nvr/backend/internal/hostagent"
@@ -680,6 +681,19 @@ func main() {
 		go llmClient.Warm(context.Background())
 	} else {
 		log.Info().Msg("разбор запросов к архиву: словарь (модель не настроена)")
+	}
+
+	// Описания событий зрячей моделью. Очередь и фоновый обработчик живут
+	// в пакете caption: событие не должно ждать видеокарту, а при пике
+	// лишние подписи лучше потерять, чем задержать детекцию.
+	var captionClient *caption.Client
+	if cfg.CaptionEnabled && llmClient != nil {
+		captionClient = caption.New(llmClient, db, caption.Config{Model: cfg.CaptionModel})
+		if detSubscriber != nil {
+			detSubscriber.WithCaptioning(captionClient)
+		}
+	} else if cfg.CaptionEnabled {
+		log.Warn().Msg("подписи событий выключены: не задан AI_LLM_BASE_URL")
 	}
 
 	// Инициализация роутера

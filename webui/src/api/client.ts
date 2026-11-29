@@ -2229,9 +2229,11 @@ export interface SemanticMatch {
   color?: string
   /** Косинусное сходство с запросом. 0 — событие найдено по словам. */
   score: number
-  /** Совпало по точным признакам: класс, цвет, номер, имя. */
+  /** Совпало по точныем признакам: класс, цвет, номер, имя. */
   lexical?: boolean
   snapshot_path?: string
+  /** Описание кадра от зрячей модели (если подписи включены). */
+  caption?: string
 }
 
 export interface SemanticSearchData {

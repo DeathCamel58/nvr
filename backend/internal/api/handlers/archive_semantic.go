@@ -103,6 +103,9 @@ type SemanticResult struct {
 	// Lexical — событие совпало по точным признакам.
 	Lexical      bool   `json:"lexical,omitempty"`
 	SnapshotPath string `json:"snapshot_path,omitempty"`
+	// Caption — описание кадра, посчитанное зрячей моделью. Есть, только
+	// когда подписи включены и модель успела обработать событие.
+	Caption string `json:"caption,omitempty"`
 }
 
 // Search ищет события по текстовому описанию.
@@ -354,6 +357,7 @@ func (h *ArchiveSearchHandler) Search(w http.ResponseWriter, r *http.Request) {
 		results = results[:limit]
 	}
 	h.attachRecordings(r.Context(), results)
+	h.attachCaptions(r.Context(), results)
 
 	writeJSON(w, http.StatusOK, map[string]any{
 		"query":         query,
@@ -810,6 +814,48 @@ func (h *ArchiveSearchHandler) attachRecordings(ctx context.Context, results []S
 	}
 	for i := range results {
 		results[i].RecordingID = byEvent[results[i].EventID]
+	}
+}
+
+// attachCaptions проставляет описания кадров найденным событиям.
+//
+// Один запрос на всю страницу, как и с записями: иначе сорок результатов —
+// сорок обращений к базе. Подписи есть не у всех событий (модель может быть
+// выключена или не успела) — это нормально, поле остаётся пустым.
+func (h *ArchiveSearchHandler) attachCaptions(ctx context.Context, results []SemanticResult) {
+	if len(results) == 0 {
+		return
+	}
+
+	ids := make([]uuid.UUID, 0, len(results))
+	for _, result := range results {
+		if id, err := uuid.Parse(result.EventID); err == nil {
+			ids = append(ids, id)
+		}
+	}
+	if len(ids) == 0 {
+		return
+	}
+
+	rows, err := h.db.Query(ctx, `
+		SELECT event_id, text FROM event_captions
+		WHERE event_id = ANY($1::uuid[])`, ids)
+	if err != nil {
+		// Без описания результат всё равно полезен: класс, цвет и снимок есть.
+		log.Debug().Err(err).Msg("не удалось прочитать описания событий")
+		return
+	}
+	defer rows.Close()
+
+	byEvent := make(map[string]string, len(results))
+	for rows.Next() {
+		var eventID, text string
+		if scanErr := rows.Scan(&eventID, &text); scanErr == nil {
+			byEvent[eventID] = text
+		}
+	}
+	for i := range results {
+		results[i].Caption = byEvent[results[i].EventID]
 	}
 }
 

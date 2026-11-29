@@ -14,6 +14,7 @@ package llm
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -204,6 +205,98 @@ func (c *Client) Warm(ctx context.Context) {
 	defer cancel()
 	_, _ = c.ParseQuery(ctx, "человек")
 }
+
+// CaptionImage описывает кадр одним-двумя предложениями по-русски.
+//
+// Запрос идёт в тот же OpenAI-совместимый API, но с картинкой: content —
+// массив частей, где image_url — data-URI с base64. Формат поддерживают
+// и Ollama, и vLLM, поэтому подпись не привязывает нас к одному серверу.
+//
+// model передаётся отдельно: для подписей нужна зрячая модель (VLM), она
+// почти всегда другая, чем модель разбора запросов.
+func (c *Client) CaptionImage(ctx context.Context, jpeg []byte, model string) (string, error) {
+	if len(jpeg) == 0 {
+		return "", fmt.Errorf("пустой кадр")
+	}
+	if strings.TrimSpace(model) == "" {
+		model = "qwen2.5vl:3b"
+	}
+
+	body, err := json.Marshal(map[string]any{
+		"model": model,
+		"messages": []map[string]any{{
+			"role": "user",
+			"content": []map[string]any{
+				{"type": "text", "text": captionPrompt},
+				{
+					"type": "image_url",
+					"image_url": map[string]string{
+						"url": "data:image/jpeg;base64," + base64.StdEncoding.EncodeToString(jpeg),
+					},
+				},
+			},
+		}},
+		"temperature": 0,
+		"stream":      false,
+	})
+	if err != nil {
+		return "", err
+	}
+
+	url := strings.TrimRight(c.cfg.BaseURL, "/") + "/chat/completions"
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(body))
+	if err != nil {
+		return "", err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	if c.cfg.APIKey != "" {
+		req.Header.Set("Authorization", "Bearer "+c.cfg.APIKey)
+	}
+
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+
+	data, err := io.ReadAll(io.LimitReader(resp.Body, 128*1024))
+	if err != nil {
+		return "", err
+	}
+	if resp.StatusCode != http.StatusOK {
+		return "", fmt.Errorf("модель ответила %d: %s", resp.StatusCode, strings.TrimSpace(string(data)))
+	}
+
+	var reply chatResponse
+	if err := json.Unmarshal(data, &reply); err != nil {
+		return "", fmt.Errorf("некорректный ответ модели: %w", err)
+	}
+	if reply.Error != nil && reply.Error.Message != "" {
+		return "", fmt.Errorf("модель вернула ошибку: %s", reply.Error.Message)
+	}
+	if len(reply.Choices) == 0 {
+		return "", fmt.Errorf("модель не вернула ответ")
+	}
+
+	caption := strings.TrimSpace(reply.Choices[0].Message.Content)
+	if caption == "" {
+		return "", fmt.Errorf("пустая подпись")
+	}
+	// Некоторые модели любят заключать ответ в кавычки — убираем, чтобы
+	// подпись не выглядела как цитата в интерфейсе.
+	caption = strings.Trim(caption, "\"'«» \n\t")
+	return caption, nil
+}
+
+// captionPrompt — задание для зрячей модели.
+//
+// Просим коротко и по делу: длинное описание хуже ищется (в нём больше
+// случайных слов) и дольше считается. Русский язык — потому что по подписи
+// ищет оператор, а не программа.
+const captionPrompt = `Опиши кадр с камеры видеонаблюдения одним предложением по-русски.
+Укажи, кто или что в кадре, цвет и вид одежды человека или цвет машины,
+и обстановку (двор, дорога, калитка), если она видна.
+Не придумывай того, чего не видно. Без вступлений и без кавычек.`
 
 // parseContent вытаскивает JSON из ответа модели.
 //

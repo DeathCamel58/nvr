@@ -79,6 +79,17 @@ type DetectionSubscriber struct {
 	// savedSearch — сохранённые поиски: совпало событие — уходит отдельное
 	// уведомление. nil допустим: поиски могут быть не настроены.
 	savedSearch SavedSearchMatcher
+	// captioner — описания событий зрячей моделью. nil допустим: подписи
+	// выключены, и событие сохраняется без описания.
+	captioner CaptionSink
+}
+
+// CaptionSink принимает кадры событий на текстовое описание.
+//
+// Интерфейс, а не конкретный клиент: подписчик не должен зависеть от
+// модели и от порядка инициализации, а в тестах хватает заглушки.
+type CaptionSink interface {
+	Submit(eventID uuid.UUID, jpeg []byte)
 }
 
 // Notifier отправляет уведомления о событиях во внешние каналы.
@@ -149,6 +160,12 @@ func (s *DetectionSubscriber) WithRecording(rec EventRecorder) *DetectionSubscri
 // WithSavedSearch подключает сохранённые поиски.
 func (s *DetectionSubscriber) WithSavedSearch(matcher SavedSearchMatcher) *DetectionSubscriber {
 	s.savedSearch = matcher
+	return s
+}
+
+// WithCaptioning подключает подписи событий зрячей моделью.
+func (s *DetectionSubscriber) WithCaptioning(captioner CaptionSink) *DetectionSubscriber {
+	s.captioner = captioner
 	return s
 }
 
@@ -389,12 +406,17 @@ func (s *DetectionSubscriber) saveEvent(ctx context.Context, ev *DetectionEvent)
 
 	// Снимок сохраняем до вставки, чтобы путь попал в ту же запись.
 	snapshotPath := ""
+	// Кадр для подписи: тот же JPEG, что уходит в хранилище. Держим его
+	// отдельно, потому что хранилище может быть недоступно, а описать
+	// кадр всё равно полезно.
+	var captionJPEG []byte
 	if ev.SnapshotJPEG != "" && s.storage != nil {
 		data, decErr := base64.StdEncoding.DecodeString(ev.SnapshotJPEG)
 		if decErr != nil {
 			log.Warn().Err(decErr).Str("camera_id", ev.CameraID[:8]).
 				Msg("не удалось декодировать снимок события")
 		} else {
+			captionJPEG = data
 			path, saveErr := s.storage.SaveSnapshot(ctx, cameraID, eventTime, ev.ObjectClass, data)
 			if saveErr != nil {
 				// Ошибка хранилища не должна терять само событие —
@@ -433,6 +455,12 @@ func (s *DetectionSubscriber) saveEvent(ctx context.Context, ev *DetectionEvent)
 	// Признаки для точного поиска — отдельными строками. Ошибка не должна
 	// терять событие: поиск по признакам дополнительный, а детекция — нет.
 	saveAttributes(ctx, s.db, eventID, ev.Metadata, match.Name)
+
+	// Описание кадра ставим в очередь: модель считает его в фоне, и событие
+	// не ждёт видеокарту. Подписи выключены — просто ничего не делаем.
+	if s.captioner != nil {
+		s.captioner.Submit(eventID, captionJPEG)
+	}
 
 	// Вектор события для поиска по смыслу. Ошибка здесь не должна терять
 	// событие: поиск по картинке — дополнительная возможность, а не
