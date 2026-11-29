@@ -124,7 +124,11 @@ func (c *Client) worker() {
 	for item := range c.queue {
 		// Отдельный таймаут на одну подпись: модель может быть занята,
 		// и одно зависшее задание не должно останавливать очередь.
-		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+		//
+		// С запасом к таймауту самого запроса: на процессоре описание
+		// кадра идёт десятки секунд, и обрывать его раньше модели
+		// бессмысленно — время уже потрачено.
+		ctx, cancel := context.WithTimeout(context.Background(), 150*time.Second)
 		text, err := c.llm.CaptionImage(ctx, item.jpeg, c.model)
 		cancel()
 		if err != nil {

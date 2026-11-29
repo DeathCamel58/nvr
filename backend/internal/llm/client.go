@@ -17,10 +17,14 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"image"
+	"image/jpeg"
 	"io"
 	"net/http"
 	"strings"
 	"time"
+
+	"golang.org/x/image/draw"
 )
 
 // Config — настройки подключения к OpenAI-совместимому серверу.
@@ -35,12 +39,19 @@ type Config struct {
 	// Timeout ограничивает ожидание ответа: поиск в архиве не должен
 	// зависать на минуту, если модель загружается.
 	Timeout time.Duration
+	// CaptionTimeout — отдельный лимит для описания кадра. Зрячая модель
+	// разбирает картинку по плиткам, и на процессоре одно описание идёт
+	// дольше, чем поиск по тексту; общий таймаут обрывал бы его.
+	CaptionTimeout time.Duration
 }
 
 // Client обращается к модели.
 type Client struct {
 	cfg  Config
 	http *http.Client
+	// vision — клиент для запросов с картинкой: у него свой, более
+	// длинный таймаут (см. Config.CaptionTimeout).
+	vision *http.Client
 }
 
 // Parsed — то, что модель вытащила из фразы.
@@ -65,7 +76,14 @@ func New(cfg Config) *Client {
 	if cfg.Model == "" {
 		cfg.Model = "qwen2.5:3b-instruct"
 	}
-	return &Client{cfg: cfg, http: &http.Client{Timeout: cfg.Timeout}}
+	if cfg.CaptionTimeout <= 0 {
+		cfg.CaptionTimeout = 2 * time.Minute
+	}
+	return &Client{
+		cfg:    cfg,
+		http:   &http.Client{Timeout: cfg.Timeout},
+		vision: &http.Client{Timeout: cfg.CaptionTimeout},
+	}
 }
 
 // Enabled сообщает, настроен ли разбор запросов моделью.
@@ -231,7 +249,7 @@ func (c *Client) CaptionImage(ctx context.Context, jpeg []byte, model string) (s
 				{
 					"type": "image_url",
 					"image_url": map[string]string{
-						"url": "data:image/jpeg;base64," + base64.StdEncoding.EncodeToString(jpeg),
+						"url": "data:image/jpeg;base64," + base64.StdEncoding.EncodeToString(shrinkForCaption(jpeg)),
 					},
 				},
 			},
@@ -253,7 +271,7 @@ func (c *Client) CaptionImage(ctx context.Context, jpeg []byte, model string) (s
 		req.Header.Set("Authorization", "Bearer "+c.cfg.APIKey)
 	}
 
-	resp, err := c.http.Do(req)
+	resp, err := c.visionHTTP().Do(req)
 	if err != nil {
 		return "", err
 	}
@@ -288,11 +306,63 @@ func (c *Client) CaptionImage(ctx context.Context, jpeg []byte, model string) (s
 	return caption, nil
 }
 
-// captionPrompt — задание для зрячей модели.
+// visionHTTP возвращает клиент для запросов с картинкой.
 //
-// Просим коротко и по делу: длинное описание хуже ищется (в нём больше
-// случайных слов) и дольше считается. Русский язык — потому что по подписи
-// ищет оператор, а не программа.
+// Отдельный клиент, потому что таймаут поиска (десятки секунд) для
+// описания кадра мал: зрячая модель разбирает картинку по плиткам, и на
+// процессоре одно описание идёт дольше, чем поиск по тексту.
+func (c *Client) visionHTTP() *http.Client {
+	if c.vision != nil {
+		return c.vision
+	}
+	return c.http
+}
+
+// maxCaptionSide — длинная сторона кадра, который уходит зрячей модели.
+//
+// Камера отдаёт 1920×1080, а модель режет картинку на плитки 448×448 и
+// каждую прогоняет отдельно: полный кадр — это шесть плиток, тысячи
+// токенов и десятки секунд на процессоре. Для описания («человек в красной
+// куртке у калитки») такого разрешения хватает с запасом.
+const maxCaptionSide = 800
+
+// shrinkForCaption уменьшает кадр перед отправкой модели.
+//
+// Если кадр меньше предела или не разбирается как JPEG, возвращается
+// исходный: описание лучше получить по полному кадру, чем не получить
+// вовсе.
+func shrinkForCaption(jpegBytes []byte) []byte {
+	src, err := jpeg.Decode(bytes.NewReader(jpegBytes))
+	if err != nil {
+		return jpegBytes
+	}
+	bounds := src.Bounds()
+	width, height := bounds.Dx(), bounds.Dy()
+	if width <= maxCaptionSide && height <= maxCaptionSide {
+		return jpegBytes
+	}
+
+	scale := float64(maxCaptionSide) / float64(width)
+	if height > width {
+		scale = float64(maxCaptionSide) / float64(height)
+	}
+	dstW := int(float64(width) * scale)
+	dstH := int(float64(height) * scale)
+	if dstW <= 0 || dstH <= 0 {
+		return jpegBytes
+	}
+
+	dst := image.NewRGBA(image.Rect(0, 0, dstW, dstH))
+	draw.ApproxBiLinear.Scale(dst, dst.Bounds(), src, bounds, draw.Src, nil)
+
+	var buf bytes.Buffer
+	if err := jpeg.Encode(&buf, dst, &jpeg.Options{Quality: 82}); err != nil {
+		return jpegBytes
+	}
+	return buf.Bytes()
+}
+
+// captionPrompt — задание для зрячей модели.
 const captionPrompt = `Опиши кадр с камеры видеонаблюдения одним предложением по-русски.
 Укажи, кто или что в кадре, цвет и вид одежды человека или цвет машины,
 и обстановку (двор, дорога, калитка), если она видна.
