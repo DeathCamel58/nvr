@@ -2027,6 +2027,8 @@ export default {
     semanticParsedBy: 'Запрос разобран: {{source}}',
     semanticParsed_llm: 'языковой моделью',
     semanticParsed_dictionary: 'словарём классов и цветов',
+    semanticChipHint: 'Снять это условие и искать без него',
+    semanticChipReset: 'вернуть все условия',
     matchNotLoaded: 'Эта запись вне выбранного дня или окна времени',
     cameraFallback: 'камера',
 

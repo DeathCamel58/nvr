@@ -1831,6 +1831,8 @@ export default {
     semanticParsedBy: '查询解析：{{source}}',
     semanticParsed_llm: '语言模型',
     semanticParsed_dictionary: '类别与颜色词典',
+    semanticChipHint: '移除该条件并不带它搜索',
+    semanticChipReset: '恢复所有条件',
     matchNotLoaded: '该录像不在所选日期或时间范围内',
     cameraFallback: '摄像机',
 

@@ -275,6 +275,19 @@ func (h *ArchiveSearchHandler) Search(w http.ResponseWriter, r *http.Request) {
 	// «клетчатой рубашки» и не отличает «женщину» от «человека».
 	search, parsedBy := h.parseQuery(r.Context(), query)
 
+	// Оператор может снять условие, которое сервер вывел из фразы:
+	// «найдено person · red», а нужна любая красная одежда или любой
+	// человек. Тогда интерфейс передаёт drop=colors или drop=classes —
+	// так фильтр снимается без переписывания запроса.
+	for _, item := range strings.Split(r.URL.Query().Get("drop"), ",") {
+		switch strings.TrimSpace(item) {
+		case "colors":
+			search.Colors = nil
+		case "classes":
+			search.Classes = nil
+		}
+	}
+
 	// Оценка сходства. Если модель отдала и масштаб, и сдвиг логита, считаем
 	// вероятность: sigmoid(scale*cos + bias). Так обучен SigLIP, и только так
 	// его маленькие косинусы (0.05 — уже уверенное совпадение) ложатся в
@@ -359,6 +372,17 @@ func (h *ArchiveSearchHandler) Search(w http.ResponseWriter, r *http.Request) {
 	h.attachRecordings(r.Context(), results)
 	h.attachCaptions(r.Context(), results)
 
+	// Пустые фильтры отдаём пустыми массивами, а не null: интерфейс
+	// обращается к длине и рисовал бы чипы по null как по ошибке.
+	parsedClasses := search.Classes
+	if parsedClasses == nil {
+		parsedClasses = []string{}
+	}
+	parsedColors := search.Colors
+	if parsedColors == nil {
+		parsedColors = []string{}
+	}
+
 	writeJSON(w, http.StatusOK, map[string]any{
 		"query":         query,
 		"model":         model,
@@ -366,7 +390,11 @@ func (h *ArchiveSearchHandler) Search(w http.ResponseWriter, r *http.Request) {
 		"offset":        offset,
 		"color_relaxed": colorRelaxed,
 		"parsed_by":     parsedBy,
-		"results":       results,
+		"parsed": map[string]any{
+			"classes": parsedClasses,
+			"colors":  parsedColors,
+		},
+		"results": results,
 	})
 }
 

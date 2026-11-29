@@ -38,6 +38,24 @@ const ZOOM_MAX = 24
  */
 const MAX_TRACKS = 4
 
+/**
+ * Кнопка-чип разобранного условия поиска.
+ *
+ * Клик снимает условие (сервер не применяет этот фильтр) — так «person · red»
+ * можно превратить в «любой красный» или «любой person», не переписывая
+ * запрос вручную.
+ */
+const chipStyle: React.CSSProperties = {
+  padding: '2px 8px',
+  borderRadius: 10,
+  border: '1px solid var(--border)',
+  background: 'var(--input-bg, #12141a)',
+  color: 'var(--text, #e6e8eb)',
+  fontSize: 11,
+  cursor: 'pointer',
+  lineHeight: 1.6,
+}
+
 /** Цвета дорожек: по ним дорожка и её метки совпадают между собой. */
 const TRACK_COLORS = ['#2f81f7', '#34c759', '#ff9f0a', '#bf5af2']
 
@@ -264,6 +282,11 @@ export default function RecordingsPage() {
   const [semanticColorRelaxed, setSemanticColorRelaxed] = useState(false)
   // Кто разобрал фразу: модель или словарь.
   const [semanticParsedBy, setSemanticParsedBy] = useState<'llm' | 'dictionary' | ''>('')
+  // Какие условия применил сервер и какие оператор снял вручную.
+  const [semanticParsed, setSemanticParsed] = useState<{ classes: string[]; colors: string[] }>({
+    classes: [], colors: [],
+  })
+  const [semanticDrop, setSemanticDrop] = useState<string[]>([])
   // За сколько дней искать. Вопрос «когда была чёрная машина» почти никогда
   // не укладывается в одни сутки, поэтому в режиме «по смыслу» период
   // выбирается явно, а не берётся из выбранного дня архива.
@@ -766,7 +789,7 @@ export default function RecordingsPage() {
    * у модели вектор, сравнивает его с векторами кадров и возвращает
    * список событий со снимками.
    */
-  const runSearch = useCallback(async () => {
+  const runSearch = useCallback(async (dropOverride?: string[]) => {
     const text = searchInput.trim()
     setSemanticError('')
 
@@ -795,10 +818,15 @@ export default function RecordingsPage() {
               to_time: timeTo || undefined,
             }),
         cameras: camerasKey || undefined,
+        drop: (dropOverride ?? semanticDrop).join(',') || undefined,
       })
       setSemanticResults(res.data.results || [])
       setSemanticColorRelaxed(Boolean(res.data.color_relaxed))
       setSemanticParsedBy(res.data.parsed_by ?? '')
+      setSemanticParsed({
+        classes: res.data.parsed?.classes ?? [],
+        colors: res.data.parsed?.colors ?? [],
+      })
     } catch (err) {
       const status = (err as { response?: { status?: number } })?.response?.status
       setSemanticResults([])
@@ -810,7 +838,22 @@ export default function RecordingsPage() {
     } finally {
       setSemanticLoading(false)
     }
-  }, [searchInput, searchMode, selectedDate, timeFrom, timeTo, camerasKey, semanticDays, semanticPeriod, t])
+  }, [searchInput, searchMode, selectedDate, timeFrom, timeTo, camerasKey, semanticDays, semanticPeriod, semanticDrop, t])
+
+  /**
+   * Снимает условие, выведенное сервером из фразы, и повторяет поиск.
+   *
+   * Условие не переписывает запрос: серверу передаётся drop=classes или
+   * drop=colors, и он не применяет этот фильтр. Так «person · red» можно
+   * превратить в «любой красный» или «любой person» одним кликом.
+   */
+  const toggleSemanticChip = useCallback((kind: 'classes' | 'colors') => {
+    const next = semanticDrop.includes(kind)
+      ? semanticDrop.filter((item) => item !== kind)
+      : [...semanticDrop, kind]
+    setSemanticDrop(next)
+    if (searchInput.trim() !== '' && searchMode === 'semantic') void runSearch(next)
+  }, [semanticDrop, runSearch, searchInput, searchMode])
 
   /**
    * Поиск событий, похожих на найденное.
@@ -1445,6 +1488,40 @@ export default function RecordingsPage() {
               {t('recordingsPage.semanticParsedBy', {
                 source: t(`recordingsPage.semanticParsed_${semanticParsedBy}`),
               })}
+            </div>
+          )}
+
+          {(semanticParsed.classes.length > 0 || semanticParsed.colors.length > 0
+            || semanticDrop.length > 0) && (
+            <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center', marginBottom: 8 }}>
+              {semanticParsed.classes.map((value) => (
+                <button
+                  key={`class-${value}`}
+                  onClick={() => toggleSemanticChip('classes')}
+                  title={t('recordingsPage.semanticChipHint')}
+                  style={chipStyle}
+                >
+                  {value} ×
+                </button>
+              ))}
+              {semanticParsed.colors.map((value) => (
+                <button
+                  key={`color-${value}`}
+                  onClick={() => toggleSemanticChip('colors')}
+                  title={t('recordingsPage.semanticChipHint')}
+                  style={chipStyle}
+                >
+                  {value} ×
+                </button>
+              ))}
+              {semanticDrop.length > 0 && (
+                <button
+                  onClick={() => { setSemanticDrop([]); void runSearch([]) }}
+                  style={{ ...chipStyle, background: 'transparent', color: 'var(--accent)' }}
+                >
+                  {t('recordingsPage.semanticChipReset')}
+                </button>
+              )}
             </div>
           )}
 

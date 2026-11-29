@@ -1857,6 +1857,8 @@ export default {
     semanticParsedBy: '쿼리 분석: {{source}}',
     semanticParsed_llm: '언어 모델',
     semanticParsed_dictionary: '클래스·색상 사전',
+    semanticChipHint: '이 조건을 빼고 검색',
+    semanticChipReset: '모든 조건 복원',
     semanticUnavailable:
       '의미 검색 모델을 사용할 수 없습니다: 아직 로딩 중이거나 AI 감지가 꺼져 있습니다',
     semanticFailed: '의미 검색에 실패했습니다',

@@ -1995,6 +1995,8 @@ export default {
     semanticParsedBy: 'Query parsed by {{source}}',
     semanticParsed_llm: 'the language model',
     semanticParsed_dictionary: 'the class and colour dictionary',
+    semanticChipHint: 'Remove this condition and search without it',
+    semanticChipReset: 'restore all conditions',
     matchNotLoaded: 'This recording is outside the selected day or time window',
     cameraFallback: 'camera',
 

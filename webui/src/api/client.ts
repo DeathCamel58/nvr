@@ -2248,6 +2248,8 @@ export interface SemanticSearchData {
   color_relaxed?: boolean
   /** Кто разобрал фразу: языковая модель или словарь классов и цветов. */
   parsed_by?: 'llm' | 'dictionary'
+  /** Какие условия применил сервер: по ним рисуются чипы. */
+  parsed?: { classes: string[]; colors: string[] }
   results: SemanticMatch[]
 }
 
@@ -2322,6 +2324,8 @@ export const archiveAPI = {
     cameras?: string
     limit?: number
     offset?: number
+    /** Снять выведенное условие: "classes", "colors" или оба через запятую. */
+    drop?: string
   }) => api.get<SemanticSearchData>('/archive/search', { params }),
 
   /** Ссылка на снимок найденного события (для превью в результатах). */
