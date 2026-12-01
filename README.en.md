@@ -27,6 +27,26 @@ recognition, access control integration and a web interface.
 
 ---
 
+## What's new in 0.3.0
+
+- **Archive search by words and by meaning** — “red car”, “person with a bag”:
+  a local language model parses the phrase, a vision model describes frames,
+  matching goes by vectors (CLIP + pgvector).
+- **Recognition with names**: unknown faces are grouped by similarity, a group
+  gets a name that is applied to past frames, and search answers “when did we
+  last see Katya”. The same works for plates and their owners.
+- **“Where seen”** — the frames of a given person for 7/30/90 days with a jump
+  into the archive, duplicate merging, biometrics recomputed from a photo.
+- **Mobile app**: event feed and archive search, Russian and English
+  translations, reliable APK build.
+- **Wall client**: alarm card with the frame description, recent alarms feed,
+  ready Windows client in build artifacts.
+- **Per-camera OSD**: name, server time and detection boxes look the same in
+  the browser, on the phone and on the wall.
+
+Details — [docs/RELEASE-0.3.0.md](docs/RELEASE-0.3.0.md) (Russian), full
+history by date — [CHANGELOG.md](CHANGELOG.md).
+
 ## Interface languages
 
 The interface switches between four languages: **Russian, English, Chinese
