@@ -186,6 +186,11 @@ input:focus, select:focus, textarea:focus {
 .btn-outline { background: transparent; border: 1px solid var(--border); color: var(--text-primary); }
 .btn-outline:hover { background: var(--bg-hover); }
 .btn-sm { padding: 6px 14px; font-size: 13px; }
+/* Кнопка-иконка: узкие боковые отступы. В карточках сетки (справочник лиц,
+   номеров) на ряд приходится по четыре-пять таких кнопок, и обычный
+   .btn-sm с отступами 14px по бокам не помещался в колонку 220px —
+   кнопки вылезали за рамку карточки. */
+.btn-icon { padding: 6px 9px; flex: 0 0 auto; }
 
 /* Status badges */
 .badge {

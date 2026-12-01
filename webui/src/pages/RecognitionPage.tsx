@@ -532,7 +532,10 @@ function FaceGrid({ faces, onEdit, onDelete, onToggle, onAppearances, onCompute,
               {/* Без эмбеддинга лицо не участвует в распознавании — предупреждаем
                   и сразу даём кнопку: снимок уже есть, считать нечего. */}
               {!f.has_embedding && (
-                <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginTop: 2 }}>
+                <div style={{
+                  display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 6,
+                  marginTop: 2,
+                }}>
                   <span style={{ fontSize: 11, color: 'var(--warning, #f59e0b)' }}>
                     {t('recognitionPage.noBiometrics')}
                   </span>
@@ -549,29 +552,35 @@ function FaceGrid({ faces, onEdit, onDelete, onToggle, onAppearances, onCompute,
             </div>
           </div>
 
-          <div style={{ display: 'flex', gap: 6, marginTop: 10, justifyContent: 'flex-end' }}>
+          {/* Действия: до пяти кнопок-иконок. Ряд переносится, а сами
+              кнопки узкие (.btn-icon) — иначе на колонке 220px они
+              вылезали за рамку карточки. */}
+          <div style={{
+            display: 'flex', flexWrap: 'wrap', gap: 6, marginTop: 10,
+            justifyContent: 'flex-end',
+          }}>
             <button
-              className="btn btn-outline btn-sm"
+              className="btn btn-outline btn-sm btn-icon"
               title={t('recognitionPage.appearancesHint')}
               onClick={() => onAppearances(f)}
             >
               <Search size={13} />
             </button>
             <button
-              className="btn btn-outline btn-sm"
+              className="btn btn-outline btn-sm btn-icon"
               title={t('recognitionPage.mergeHint')}
               onClick={() => onMerge(f)}
             >
               <Merge size={13} />
             </button>
-            <button className="btn btn-outline btn-sm" title={t('recognitionPage.editHint')} onClick={() => onEdit(f)}>
+            <button className="btn btn-outline btn-sm btn-icon" title={t('recognitionPage.editHint')} onClick={() => onEdit(f)}>
               <Pencil size={13} />
             </button>
-            <button className="btn btn-outline btn-sm" title={f.enabled ? t('recognitionPage.disableHint') : t('recognitionPage.enableHint')} onClick={() => onToggle(f)}>
+            <button className="btn btn-outline btn-sm btn-icon" title={f.enabled ? t('recognitionPage.disableHint') : t('recognitionPage.enableHint')} onClick={() => onToggle(f)}>
               {f.enabled ? <ToggleRight size={13} /> : <ToggleLeft size={13} />}
             </button>
             <button
-              className="btn btn-outline btn-sm"
+              className="btn btn-outline btn-sm btn-icon"
               style={{ color: 'var(--danger)', borderColor: 'var(--danger)' }}
               title={t('recognitionPage.deleteHint')}
               onClick={() => onDelete(f)}
@@ -1052,14 +1061,14 @@ function PlatesTab() {
                     </td>
                     <td>
                       <div style={{ display: 'flex', gap: 6 }}>
-                        <button className="btn btn-outline btn-sm" title={t('recognitionPage.editHint')} onClick={() => setEditing(p)}>
+                        <button className="btn btn-outline btn-sm btn-icon" title={t('recognitionPage.editHint')} onClick={() => setEditing(p)}>
                           <Pencil size={13} />
                         </button>
-                        <button className="btn btn-outline btn-sm" title={p.enabled ? t('recognitionPage.disableHint') : t('recognitionPage.enableHint')} onClick={() => handleToggle(p)}>
+                        <button className="btn btn-outline btn-sm btn-icon" title={p.enabled ? t('recognitionPage.disableHint') : t('recognitionPage.enableHint')} onClick={() => handleToggle(p)}>
                           {p.enabled ? <ToggleRight size={13} /> : <ToggleLeft size={13} />}
                         </button>
                         <button
-                          className="btn btn-outline btn-sm"
+                          className="btn btn-outline btn-sm btn-icon"
                           style={{ color: 'var(--danger)', borderColor: 'var(--danger)' }}
                           title={t('recognitionPage.deleteHint')}
                           onClick={() => handleDelete(p)}
