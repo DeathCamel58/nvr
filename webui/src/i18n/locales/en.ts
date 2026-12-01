@@ -2088,6 +2088,7 @@ export default {
 
   audioPanel: {
     title: 'Camera audio',
+    readOnlyHint: 'Audio settings are changed by those allowed to manage cameras. Here it is view only.',
     save: 'Save',
     loading: 'Loading the audio settings…',
     unavailable: 'The audio settings are unavailable',

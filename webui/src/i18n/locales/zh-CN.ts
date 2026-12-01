@@ -1922,6 +1922,7 @@ export default {
 
   audioPanel: {
     title: '摄像机声音',
+    readOnlyHint: '声音设置由拥有摄像机管理权限的用户修改，此处仅可查看。',
     save: '保存',
     loading: '正在加载声音设置…',
     unavailable: '声音设置不可用',

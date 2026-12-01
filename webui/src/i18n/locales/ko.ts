@@ -1955,6 +1955,7 @@ export default {
 
   audioPanel: {
     title: '카메라 소리',
+    readOnlyHint: '소리 설정은 카메라 관리 권한이 있는 사용자만 변경할 수 있습니다. 여기서는 보기만 가능합니다.',
     save: '저장',
     loading: '소리 설정을 불러오는 중…',
     unavailable: '소리 설정을 사용할 수 없습니다',

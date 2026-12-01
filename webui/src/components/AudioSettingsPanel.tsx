@@ -2,6 +2,7 @@ import { useState, useEffect, useCallback } from 'react'
 import { useTranslation } from 'react-i18next'
 import { audioAPI, type AudioSettings, type AudioStatus } from '../api/client'
 import { useToast } from '../context/ToastContext'
+import { usePermissions } from '../context/PermissionsContext'
 import TalkPanel from './TalkPanel'
 import { Volume2, VolumeX, Mic, MicOff, Loader2, Activity, Save } from 'lucide-react'
 
@@ -24,26 +25,38 @@ interface Props {
 export default function AudioSettingsPanel({ cameraId, talkWanted }: Props) {
   const toast = useToast()
   const { t } = useTranslation()
+  // Настройки звука — часть конфигурации камеры: правка требует права на
+  // управление камерами. Прослушивание (audio.listen) открывает вкладку, но
+  // сохранение без этого права сервер отклонит — поэтому панель заранее
+  // показывает режим «только чтение», а не даёт нажать «Сохранить» впустую.
+  const { can } = usePermissions()
+  const canEdit = can('cameras.manage')
   const [settings, setSettings] = useState<AudioSettings | null>(null)
   const [status, setStatus] = useState<AudioStatus | null>(null)
+  // Статус грузится отдельно от настроек: он ждёт ответа камеры.
+  const [statusLoading, setStatusLoading] = useState(true)
   const [loading, setLoading] = useState(true)
   const [saving, setSaving] = useState(false)
   const [dirty, setDirty] = useState(false)
 
   const load = useCallback(async () => {
     try {
-      // Настройки и статус запрашиваем параллельно: это независимые данные,
-      // и последовательные запросы вдвое замедляют открытие вкладки.
-      const [s, st] = await Promise.all([
-        audioAPI.getSettings(cameraId),
-        audioAPI.status(cameraId).catch(() => null),
-      ])
-      setSettings(s.data)
-      setStatus(st ? st.data : null)
+      // Настройки читаются из базы и приходят мгновенно, а статус — это
+      // проба камеры (ffprobe по RTSP): на выключенной камере она ждёт
+      // таймаута десятки секунд. Поэтому сначала показываем настройки, а
+      // статус догружаем отдельно — иначе вкладка «Звук» открывалась бы
+      // пустым «Загрузка…» на каждой offline-камере.
+      const settingsRes = await audioAPI.getSettings(cameraId)
+      setSettings(settingsRes.data)
       setDirty(false)
+      setLoading(false)
+      setStatusLoading(true)
+      audioAPI.status(cameraId)
+        .then((st) => setStatus(st.data))
+        .catch(() => setStatus(null))
+        .finally(() => setStatusLoading(false))
     } catch {
       toast.error(t('audioPanel.loadFailed'))
-    } finally {
       setLoading(false)
     }
   }, [cameraId, toast, t])
@@ -111,20 +124,33 @@ export default function AudioSettingsPanel({ cameraId, talkWanted }: Props) {
           <Volume2 size={18} style={{ color: 'var(--accent)' }} />
           {t('audioPanel.title')}
         </h3>
-        <button className="btn btn-primary btn-sm" onClick={save} disabled={!dirty || saving}>
+        <button
+          className="btn btn-primary btn-sm"
+          onClick={save}
+          disabled={!dirty || saving || !canEdit}
+          title={canEdit ? undefined : t('audioPanel.readOnlyHint')}
+        >
           {saving ? <Loader2 size={14} className="spin" /> : <Save size={14} />}
           {t('audioPanel.save')}
         </button>
       </div>
+
+      {!canEdit && (
+        <p style={{ fontSize: 12, color: 'var(--text-secondary)', marginTop: -8, marginBottom: 12 }}>
+          {t('audioPanel.readOnlyHint')}
+        </p>
+      )}
 
       {/* Состояние потока — важнее всего для диагностики: показывает, какой
           кодек отдаёт камера и работает ли перекодирование в AAC. */}
       <div style={{ marginBottom: 20, padding: 12, background: 'rgba(0,0,0,0.02)', borderRadius: 8 }}>
         <StatusRow
           label={t('audioPanel.rowTrack')}
-          value={status?.available
-            ? <span style={{ color: 'var(--success)' }}>{t('audioPanel.yes')}</span>
-            : <span style={{ color: 'var(--text-secondary)' }}>{t('audioPanel.no')}</span>}
+          value={statusLoading
+            ? <span style={{ color: 'var(--text-secondary)' }}>…</span>
+            : status?.available
+              ? <span style={{ color: 'var(--success)' }}>{t('audioPanel.yes')}</span>
+              : <span style={{ color: 'var(--text-secondary)' }}>{t('audioPanel.no')}</span>}
         />
         <StatusRow
           label={t('audioPanel.rowCameraCodec')}
@@ -134,19 +160,23 @@ export default function AudioSettingsPanel({ cameraId, talkWanted }: Props) {
         />
         <StatusRow
           label={t('audioPanel.rowTranscoding')}
-          value={status?.transcoding
-            ? <span style={{ display: 'flex', alignItems: 'center', gap: 6, color: 'var(--success)' }}>
-                <Activity size={14} /> {t('audioPanel.transcodingNow')}
-              </span>
-            : <span style={{ color: 'var(--text-secondary)' }}>
-                {settings.transcode ? t('audioPanel.transcodingStopped') : t('audioPanel.transcodingNotNeeded')}
-              </span>}
+          value={statusLoading
+            ? <span style={{ color: 'var(--text-secondary)' }}>…</span>
+            : status?.transcoding
+              ? <span style={{ display: 'flex', alignItems: 'center', gap: 6, color: 'var(--success)' }}>
+                  <Activity size={14} /> {t('audioPanel.transcodingNow')}
+                </span>
+              : <span style={{ color: 'var(--text-secondary)' }}>
+                  {settings.transcode ? t('audioPanel.transcodingStopped') : t('audioPanel.transcodingNotNeeded')}
+                </span>}
         />
         <StatusRow
           label={t('audioPanel.rowAudio')}
-          value={status?.audio_available
-            ? <span style={{ color: 'var(--success)' }}>{t('audioPanel.audioPlaying')}</span>
-            : <span style={{ color: 'var(--warning)' }}>{t('audioPanel.audioUnavailable')}</span>}
+          value={statusLoading
+            ? <span style={{ color: 'var(--text-secondary)' }}>…</span>
+            : status?.audio_available
+              ? <span style={{ color: 'var(--success)' }}>{t('audioPanel.audioPlaying')}</span>
+              : <span style={{ color: 'var(--warning)' }}>{t('audioPanel.audioUnavailable')}</span>}
         />
       </div>
 

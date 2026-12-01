@@ -745,6 +745,10 @@ func NewRouter(cfg RouterConfig) *chi.Mux {
 			// списка владелец и записывается в справочник
 			r.Get("/plates/seen", recogH.SeenPlates)
 			r.Post("/plates/seen/name", recogH.NameSeenPlate)
+			// Настройки звука: чтение нужно вкладке «Звук» в карточке
+			// камеры. Обработчик был, а маршрута чтения не было — вкладка
+			// отвечала «настройки недоступны» на каждом открытии.
+			r.Get("/cameras/{id}/audio", audioH.GetSettings)
 			r.Patch("/cameras/{id}/audio", audioH.UpdateSettings)
 			r.Get("/cameras/{id}/audio/status", audioH.Status)
 			// Двусторонняя связь: звук оператора идёт на динамик камеры.
