@@ -1925,6 +1925,24 @@ export default {
     semanticParsedBy: '쿼리 분석: {{source}}',
     semanticParsed_llm: '언어 모델',
     semanticParsed_dictionary: '클래스·색상 사전',
+    diagEngine: '문장 해석: {{source}}, {{ms}} ms',
+    diagWindow: '기간 내 이벤트: {{events}}, 화면 벡터 보유: {{vectors}}',
+    diagHits: '의미로 찾음: {{vector}}, 단어로 찾음: {{lexical}}',
+    diagThreshold: '임계값 {{threshold}} %, 최고 유사도 {{best}} %',
+    diagTime: '총 {{ms}} ms',
+    diagModelDown:
+      '언어 모델이 응답하지 않았습니다({{error}}). 문장은 클래스·색상 사전으로 해석되었고, {{sec}}초 후 다시 시도합니다.',
+    diagWindowEmpty: '선택한 기간에 이벤트가 없습니다. 기간을 넓혀 보세요.',
+    diagNoVectors:
+      '해당 기간의 이벤트에 화면 벡터가 없어 비교할 수 없습니다. 감지 설정에서 의미 검색이 켜져 있는지 확인하세요.',
+    diagVectorsMissing: '의미 부분이 비어 있습니다. 해당 기간 이벤트에 화면 벡터가 없어 단어로만 찾았습니다.',
+    diagBelowThreshold:
+      '비슷한 화면은 있지만 유사도가 임계값보다 낮습니다: 최고 {{best}} %, 임계값 {{threshold}} %.',
+    diagParseNothing: '문장에서 클래스나 색상을 찾지 못했습니다. 더 간단히 입력해 보세요: «빨간 차», «사람».',
+    diagByNameNone: '이름은 디렉터리에 있지만 해당 기간에 화면이 없습니다. 기간을 넓혀 보세요.',
+    diagLower: '임계값 {{threshold}} %로 표시',
+    diagLowerHint: '최고 유사도보다 조금 낮은 임계값으로 다시 검색',
+    diagResetThreshold: '임계값 {{threshold}} %로 복원',
     semanticChipHint: '이 조건을 빼고 검색',
     semanticChipReset: '모든 조건 복원',
     semanticUnavailable:

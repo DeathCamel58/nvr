@@ -5,7 +5,7 @@ import {
   eventsAPI, recordingsAPI, camerasAPI, archiveAPI, savedSearchAPI,
   type CalendarDay, type TimelineItem, type Camera, type DetectionEvent,
   type TimelineDetectionMark, type TimelineMatch, type TimelineSearchInfo,
-  type SemanticMatch, type SavedSearch,
+  type SemanticMatch, type SavedSearch, type ArchiveSearchDiagnostics,
 } from '../api/client'
 import ArchivePlayer from '../components/ArchivePlayer'
 import { useToast } from '../context/ToastContext'
@@ -54,6 +54,124 @@ const chipStyle: React.CSSProperties = {
   fontSize: 11,
   cursor: 'pointer',
   lineHeight: 1.6,
+}
+
+/**
+ * Объяснение результата поиска по смыслу.
+ *
+ * Пустая выдача без объяснения читается как поломка. Здесь видно, чем
+ * разобрана фраза (модель или словарь), сколько событий было в периоде,
+ * у скольких есть вектор кадра и какое лучшее сходство — то есть на каком
+ * шаге поиск «остановился». Если дело в пороге, рядом есть кнопка,
+ * которая повторяет запрос с порогом пониже.
+ */
+function SemanticDiagnostics({ diag, minScore, onLowerThreshold, onResetThreshold }: {
+  diag: ArchiveSearchDiagnostics
+  minScore?: number
+  onLowerThreshold: () => void
+  onResetThreshold: () => void
+}) {
+  const { t } = useTranslation()
+  const reasons = diag.reasons ?? []
+  const belowThreshold = reasons.includes('below.threshold')
+  const canLower = belowThreshold && diag.best_score > 0.02
+
+  // Модель не ответила — объясняем это первым, потому что остальное
+  // (словарь вместо модели) следствие.
+  const modelDown = reasons.includes('lang.model_down')
+
+  return (
+    <div
+      style={{
+        marginBottom: 10, padding: '8px 10px', borderRadius: 8,
+        border: `1px solid ${modelDown || belowThreshold ? 'var(--warning, #f59e0b)' : 'var(--border)'}`,
+        background: 'var(--input-bg, #12141a)',
+        fontSize: 12, lineHeight: 1.5, color: 'var(--text-secondary)',
+        display: 'grid', gap: 4,
+      }}
+    >
+      <div style={{ display: 'flex', flexWrap: 'wrap', gap: 10 }}>
+        <span>
+          {t('recordingsPage.diagEngine', {
+            source: t(`recordingsPage.semanticParsed_${diag.engine === 'llm' ? 'llm' : 'dictionary'}`),
+            ms: diag.parse_ms,
+          })}
+        </span>
+        <span>
+          {t('recordingsPage.diagWindow', {
+            events: diag.window_events, vectors: diag.events_with_vectors,
+          })}
+        </span>
+        <span>
+          {t('recordingsPage.diagHits', {
+            vector: diag.vector_hits, lexical: diag.lexical_hits,
+          })}
+        </span>
+        <span>
+          {t('recordingsPage.diagThreshold', {
+            threshold: Math.round(diag.threshold * 100),
+            best: Math.round(diag.best_score * 100),
+          })}
+        </span>
+        <span>{t('recordingsPage.diagTime', { ms: diag.total_ms })}</span>
+      </div>
+
+      {modelDown && (
+        <div style={{ color: 'var(--warning, #f59e0b)' }}>
+          {t('recordingsPage.diagModelDown', {
+            error: diag.parse_error || '',
+            sec: Math.round((diag.llm_retry_after_ms ?? 0) / 1000),
+          })}
+        </div>
+      )}
+      {reasons.includes('window.empty') && (
+        <div>{t('recordingsPage.diagWindowEmpty')}</div>
+      )}
+      {reasons.includes('window.no_vectors') && (
+        <div>{t('recordingsPage.diagNoVectors')}</div>
+      )}
+      {reasons.includes('vectors.missing') && (
+        <div>{t('recordingsPage.diagVectorsMissing')}</div>
+      )}
+      {belowThreshold && (
+        <div style={{ color: 'var(--warning, #f59e0b)' }}>
+          {t('recordingsPage.diagBelowThreshold', {
+            best: Math.round(diag.best_score * 100),
+            threshold: Math.round(diag.threshold * 100),
+          })}
+        </div>
+      )}
+      {reasons.includes('parse.nothing') && (
+        <div>{t('recordingsPage.diagParseNothing')}</div>
+      )}
+      {reasons.includes('byname.none') && (
+        <div>{t('recordingsPage.diagByNameNone')}</div>
+      )}
+
+      {(canLower || minScore !== undefined) && (
+        <div style={{ display: 'flex', gap: 8, marginTop: 2 }}>
+          {canLower && (
+            <button
+              className="btn btn-outline btn-sm"
+              onClick={onLowerThreshold}
+              title={t('recordingsPage.diagLowerHint')}
+            >
+              {t('recordingsPage.diagLower', {
+                threshold: Math.round(Math.max(0.05, diag.best_score - 0.05) * 100),
+              })}
+            </button>
+          )}
+          {minScore !== undefined && (
+            <button className="btn btn-outline btn-sm" onClick={onResetThreshold}>
+              {t('recordingsPage.diagResetThreshold', {
+                threshold: Math.round((diag.threshold) * 100),
+              })}
+            </button>
+          )}
+        </div>
+      )}
+    </div>
+  )
 }
 
 /** Цвета дорожек: по ним дорожка и её метки совпадают между собой. */
@@ -286,6 +404,11 @@ export default function RecordingsPage() {
   const [semanticColorRelaxed, setSemanticColorRelaxed] = useState(false)
   // Кто разобрал фразу: модель или словарь.
   const [semanticParsedBy, setSemanticParsedBy] = useState<'llm' | 'dictionary' | ''>('')
+  // Диагностика последнего поиска: чем разобрана фраза, сколько событий
+  // в окне, какое лучшее сходство. По ней объясняем пустую выдачу.
+  const [semanticDiag, setSemanticDiag] = useState<ArchiveSearchDiagnostics | null>(null)
+  // Порог сходства, который оператор понизил вручную («показать похожее»).
+  const [semanticMinScore, setSemanticMinScore] = useState<number | undefined>(undefined)
   // Какие условия применил сервер и какие оператор снял вручную.
   const [semanticParsed, setSemanticParsed] = useState<{ classes: string[]; colors: string[] }>({
     classes: [], colors: [],
@@ -805,6 +928,7 @@ export default function RecordingsPage() {
 
     if (!text) {
       setSemanticResults([])
+      setSemanticDiag(null)
       return
     }
 
@@ -823,8 +947,10 @@ export default function RecordingsPage() {
             }),
         cameras: camerasKey || undefined,
         drop: (dropOverride ?? semanticDrop).join(',') || undefined,
+        min_score: semanticMinScore,
       })
       setSemanticResults(res.data.results || [])
+      setSemanticDiag(res.data.diagnostics ?? null)
       setSemanticColorRelaxed(Boolean(res.data.color_relaxed))
       setSemanticParsedBy(res.data.parsed_by ?? '')
       setSemanticParsed({
@@ -834,6 +960,7 @@ export default function RecordingsPage() {
     } catch (err) {
       const status = (err as { response?: { status?: number } })?.response?.status
       setSemanticResults([])
+      setSemanticDiag(null)
       // 503 — модель ещё грузится или детектор выключен. Это не поломка
       // архива, и сообщение должно говорить разное о разных случаях.
       setSemanticError(status === 503
@@ -842,7 +969,7 @@ export default function RecordingsPage() {
     } finally {
       setSemanticLoading(false)
     }
-  }, [searchInput, searchMode, selectedDate, timeFrom, timeTo, camerasKey, semanticDays, semanticPeriod, semanticDrop, t])
+  }, [searchInput, searchMode, selectedDate, timeFrom, timeTo, camerasKey, semanticDays, semanticPeriod, semanticDrop, semanticMinScore, t])
 
   /**
    * Снимает условие, выведенное сервером из фразы, и повторяет поиск.
@@ -1493,7 +1620,7 @@ export default function RecordingsPage() {
         поймёт, то это или не то. Название класса и доля сходства стоят
         рядом, чтобы не приходилось верить одному числу.
       */}
-      {searchMode === 'semantic' && (semanticResults.length > 0 || semanticError !== '') && (
+      {searchMode === 'semantic' && (semanticResults.length > 0 || semanticError !== '' || semanticDiag) && (
         <div className="card" style={{ marginBottom: 16, padding: '12px 14px' }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 10 }}>
             <Film size={15} style={{ color: 'var(--accent)' }} />
@@ -1509,12 +1636,34 @@ export default function RecordingsPage() {
             </div>
           )}
 
-          {semanticParsedBy !== '' && (
+          {/* Чем разобрана фраза, теперь видно в блоке диагностики —
+              дублировать эту строку незачем. */}
+          {semanticParsedBy !== '' && !semanticDiag && (
             <div style={{ fontSize: 12, color: 'var(--text-secondary)', marginBottom: 8 }}>
               {t('recordingsPage.semanticParsedBy', {
                 source: t(`recordingsPage.semanticParsed_${semanticParsedBy}`),
               })}
             </div>
+          )}
+
+          {/* Почему нашлось именно это — и почему не нашлось ничего.
+              Без объяснения пустая выдача читается как «поиск сломан». */}
+          {semanticDiag && (
+            <SemanticDiagnostics
+              diag={semanticDiag}
+              onLowerThreshold={() => {
+                // Ниже лучшего сходства на пять сотых: этого хватает, чтобы
+                // увидеть похожие кадры, но не превратить выдачу в «всё подряд».
+                const next = Math.max(0.05, Math.round((semanticDiag.best_score - 0.05) * 100) / 100)
+                setSemanticMinScore(next)
+                void runSearch()
+              }}
+              onResetThreshold={() => {
+                setSemanticMinScore(undefined)
+                void runSearch()
+              }}
+              minScore={semanticMinScore}
+            />
           )}
 
           {(semanticParsed.classes.length > 0 || semanticParsed.colors.length > 0

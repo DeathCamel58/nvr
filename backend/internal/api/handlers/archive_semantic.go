@@ -60,6 +60,20 @@ type ArchiveSearchHandler struct {
 	// период). Кэш экономит и время ответа, и нагрузку на модель.
 	parseMu    sync.Mutex
 	parseCache map[string]cachedParse
+
+	// Предохранитель модели. Когда она не ответила за таймаут (например,
+	// видеопамять занята детектором, и текстовая модель уехала на процессор),
+	// каждый следующий поиск ждал бы те же 25 секунд впустую. После отказа
+	// разбор фразы на время уходит на словарь, а модель пробуется снова
+	// через llmRetryAfter.
+	llmMu        sync.Mutex
+	llmDownUntil time.Time
+	llmLastError string
+	// llmFailures — сколько раз подряд модель не ответила. Пауза растёт:
+	// одна неудача ещё может быть случайной, три подряд означают, что
+	// модель надолго уехала на процессор, и ждать её на каждом поиске
+	// бессмысленно.
+	llmFailures int
 }
 
 // cachedParse — результат разбора запроса, сохранённый в кэше.
@@ -276,7 +290,8 @@ func (h *ArchiveSearchHandler) Search(w http.ResponseWriter, r *http.Request) {
 	// цвет» отвечает приблизительно, а metadata — точно.
 	// Если настроена языковая модель, фразу разбирает она: словарь не знает
 	// «клетчатой рубашки» и не отличает «женщину» от «человека».
-	search, parsedBy := h.parseQuery(r.Context(), query)
+	requestStarted := time.Now()
+	search, parsedBy, parseErr, parseSpent := h.parseQueryDetailed(r.Context(), query)
 
 	// Оператор может снять условие, которое сервер вывел из фразы:
 	// «найдено person · red», а нужна любая красная одежда или любой
@@ -348,6 +363,12 @@ func (h *ArchiveSearchHandler) Search(w http.ResponseWriter, r *http.Request) {
 		return fuseResults(vectorHits, lexicalHits, 0), nil
 	}
 
+	// Статистика окна нужна только для объяснения пустой выдачи: сколько
+	// событий за период, у скольких есть вектор и какое лучшее сходство.
+	// Это один дешёвый запрос, зато оператор видит причину, а не пустой экран.
+	stats := h.windowDiagnostics(r.Context(), windowStart, windowEnd, cameraFilter,
+		model, queryVector, minScore)
+
 	// Слияние без ограничения: total должен показывать, сколько всего
 	// нашлось, а не сколько влезло в страницу. Раньше в total уходила
 	// длина уже обрезанного списка, и интерфейс всегда показывал ≤ limit.
@@ -395,6 +416,37 @@ func (h *ArchiveSearchHandler) Search(w http.ResponseWriter, r *http.Request) {
 		parsedColors = []string{}
 	}
 
+	// Считаем не «или/или», а по существу: сколько кадров прошло по вектору
+	// (у них есть сходство) и сколько по точным признакам. Один и тот же кадр
+	// может совпасть и так, и так — тогда он в обеих цифрах, иначе счётчик
+	// «по смыслу: 0» врёт при живом сравнении.
+	vectorCount, lexicalCount := 0, 0
+	for _, item := range all {
+		if item.Score > 0 {
+			vectorCount++
+		}
+		if item.Lexical {
+			lexicalCount++
+		}
+	}
+
+	diag := searchDiagnostics{
+		Engine:          parsedBy,
+		ParseError:      parseErr,
+		ParseMs:         parseSpent.Milliseconds(),
+		TotalMs:         time.Since(requestStarted).Milliseconds(),
+		Threshold:       minScore,
+		WindowEvents:    stats.events,
+		EventsWithVec:   stats.withVectors,
+		Compared:        stats.compared,
+		BestScore:       stats.bestScore,
+		VectorHits:      vectorCount,
+		LexicalHits:     lexicalCount,
+		ColorRelaxed:    colorRelaxed,
+		LLMRetryAfterMs: h.llmRetryAfterMs(),
+	}
+	diag.Reasons = explainEmpty(diag, parsedClasses, parsedColors, byName)
+
 	writeJSON(w, http.StatusOK, map[string]any{
 		"query":         query,
 		"model":         model,
@@ -406,8 +458,147 @@ func (h *ArchiveSearchHandler) Search(w http.ResponseWriter, r *http.Request) {
 			"classes": parsedClasses,
 			"colors":  parsedColors,
 		},
-		"results": results,
+		"diagnostics": diag,
+		"results":     results,
 	})
+}
+
+// searchDiagnostics — почему поиск нашёл то, что нашёл (или ничего).
+//
+// Пустая выдача без объяснения выглядит как поломка: оператор не знает,
+// то ли в кадре ничего не было, то ли модель не ответила, то ли векторов
+// за период нет. Поэтому сервер отдаёт цифры и готовые фразы-подсказки.
+type searchDiagnostics struct {
+	// Engine — чем разобрана фраза: llm или dictionary.
+	Engine string `json:"engine"`
+	// ParseError — текст ошибки модели, если разбор ушёл на словарь.
+	ParseError string `json:"parse_error,omitempty"`
+	// ParseMs — сколько занял разбор фразы.
+	ParseMs int64 `json:"parse_ms"`
+	// TotalMs — сколько занял весь запрос.
+	TotalMs int64 `json:"total_ms"`
+	// Threshold — порог сходства, с которым сравнивали.
+	Threshold float32 `json:"threshold"`
+	// WindowEvents — событий в выбранном периоде.
+	WindowEvents int `json:"window_events"`
+	// EventsWithVec — из них с вектором кадра.
+	EventsWithVec int `json:"events_with_vectors"`
+	// Compared — сколько векторов реально сравнили.
+	Compared int `json:"compared"`
+	// BestScore — лучшее сходство среди сравнённых (0 — сравнения не было).
+	BestScore float32 `json:"best_score"`
+	// VectorHits/LexicalHits — сколько кадров дала каждая часть выдачи.
+	VectorHits  int `json:"vector_hits"`
+	LexicalHits int `json:"lexical_hits"`
+	// ColorRelaxed — поиск повторили без названного цвета.
+	ColorRelaxed bool `json:"color_relaxed"`
+	// LLMRetryAfterMs — сколько ещё ждать перед новой попыткой модели
+	// (работает предохранитель после таймаута).
+	LLMRetryAfterMs int64 `json:"llm_retry_after_ms,omitempty"`
+	// Reasons — коды объяснений (lang.model_down, window.empty, ...).
+	// Коды, а не готовые фразы: интерфейс переводит их на свой язык,
+	// а цифры для подстановки лежат в соседних полях.
+	Reasons []string `json:"reasons,omitempty"`
+}
+
+// windowStats — цифры по окну поиска.
+type windowStats struct {
+	events      int
+	withVectors int
+	compared    int
+	bestScore   float32
+}
+
+// windowDiagnostics считает статистику окна: сколько событий, у скольких
+// есть вектор и какое лучшее сходство. Ошибки не валят поиск — диагностика
+// вспомогательная, и без неё выдача остаётся рабочей.
+func (h *ArchiveSearchHandler) windowDiagnostics(ctx context.Context,
+	from, to time.Time, cameras []uuid.UUID, model string, queryVector []float32,
+	minScore float32) windowStats {
+	var stats windowStats
+	if h.db == nil {
+		return stats
+	}
+
+	countQuery := `
+		SELECT count(*), count(em.event_id)
+		FROM detection_events e
+		LEFT JOIN event_embeddings em ON em.event_id = e.id AND em.model = $3
+		WHERE e.timestamp >= $1 AND e.timestamp < $2`
+	args := []any{from.UTC(), to.UTC(), model}
+	if cameras != nil {
+		countQuery += " AND e.camera_id = ANY($4::uuid[])"
+		args = append(args, cameras)
+	}
+	if err := h.db.QueryRow(ctx, countQuery, args...).
+		Scan(&stats.events, &stats.withVectors); err != nil {
+		return stats
+	}
+	if stats.withVectors == 0 || len(queryVector) == 0 {
+		return stats
+	}
+
+	// Лучшее сходство ищем отдельно и всегда, даже когда выдача пустая:
+	// именно эта цифра объясняет «порог слишком высок».
+	bestQuery := `
+		SELECT 1 - (em.vec <=> $3::vector) AS cos
+		FROM event_embeddings em
+		JOIN detection_events e ON e.id = em.event_id
+		WHERE e.timestamp >= $1 AND e.timestamp < $2
+		  AND em.model = $4 AND em.vec IS NOT NULL`
+	bestArgs := []any{from.UTC(), to.UTC(), vector.Format(queryVector), model}
+	if cameras != nil {
+		bestQuery += " AND e.camera_id = ANY($5::uuid[])"
+		bestArgs = append(bestArgs, cameras)
+	}
+	bestQuery += " ORDER BY em.vec <=> $3::vector LIMIT 1"
+	if err := h.db.QueryRow(ctx, bestQuery, bestArgs...).Scan(&stats.bestScore); err == nil {
+		stats.compared = stats.withVectors
+	}
+	return stats
+}
+
+// llmRetryAfterMs — остаток паузы предохранителя модели в миллисекундах.
+func (h *ArchiveSearchHandler) llmRetryAfterMs() int64 {
+	until, _ := h.llmBlocked()
+	if until.IsZero() {
+		return 0
+	}
+	return time.Until(until).Milliseconds()
+}
+
+// explainEmpty собирает фразы о том, почему выдача такая, какая есть.
+//
+// Пишем только то, что действительно объясняет ситуацию: пустые причины
+// хуже, чем никаких, — оператор перестаёт читать подсказки.
+func explainEmpty(d searchDiagnostics, classes, colors []string, byName bool) []string {
+	reasons := make([]string, 0, 4)
+
+	if d.Engine != "llm" && d.ParseError != "" {
+		reasons = append(reasons, "lang.model_down")
+	}
+	if d.WindowEvents == 0 {
+		reasons = append(reasons, "window.empty")
+	} else if d.EventsWithVec == 0 {
+		reasons = append(reasons, "window.no_vectors")
+	}
+	if d.VectorHits == 0 && d.LexicalHits == 0 {
+		if d.BestScore > 0 && d.BestScore < d.Threshold {
+			reasons = append(reasons, "below.threshold")
+		}
+		if d.Engine == "dictionary" && len(classes) == 0 && len(colors) == 0 {
+			reasons = append(reasons, "parse.nothing")
+		}
+		if byName {
+			reasons = append(reasons, "byname.none")
+		}
+	}
+	if d.WindowEvents > 0 && d.EventsWithVec == 0 && d.LexicalHits > 0 {
+		// Словарь нашёл кадры, а смысловая часть пуста — так и должно быть,
+		// но об этом стоит сказать один раз.
+		reasons = append(reasons, "vectors.missing")
+	}
+	return reasons
 }
 
 // archiveObjectClasses — классы объектов, которые понимает детектор.
@@ -454,15 +645,31 @@ func normalizeVocab(values, allowed []string) []string {
 // Источник нужен интерфейсу, чтобы честно показать, как понят запрос, и
 // нам — чтобы видеть в журнале, когда модель отвечает мусором.
 func (h *ArchiveSearchHandler) parseQuery(ctx context.Context, query string) (archiveSearch, string) {
+	search, source, _, _ := h.parseQueryDetailed(ctx, query)
+	return search, source
+}
+
+// parseQueryDetailed — то же, но с подробностями: чем разобрана фраза,
+// сколько это заняло и почему модель не ответила. Подробности уходят в
+// интерфейс: оператор должен видеть, что поиск ушёл на словарь, а не
+// гадать, почему «по смыслу» ничего не нашлось.
+func (h *ArchiveSearchHandler) parseQueryDetailed(ctx context.Context,
+	query string) (archiveSearch, string, string, time.Duration) {
 	byDictionary := parseArchiveSearch(query)
+	started := time.Now()
 	if !h.llm.Enabled() || strings.TrimSpace(query) == "" {
-		return byDictionary, "dictionary"
+		return byDictionary, "dictionary", "", 0
 	}
 
 	// Кэш проверяем после словаря: словарь дешёвый, а кэш нужен только
 	// чтобы не дёргать модель повторно.
 	if cached, ok := h.cachedParseResult(query); ok {
-		return cached.search, cached.source
+		return cached.search, cached.source, "", 0
+	}
+
+	// Предохранитель: модель недавно не ответила — не ждём снова.
+	if until, lastErr := h.llmBlocked(); !until.IsZero() {
+		return byDictionary, "dictionary", lastErr, 0
 	}
 
 	parsed, err := h.llm.ParseQuery(ctx, query)
@@ -470,15 +677,17 @@ func (h *ArchiveSearchHandler) parseQuery(ctx context.Context, query string) (ar
 		// Модель — ускоритель, а не условие работы: поиск продолжается
 		// по словарю.
 		log.Warn().Err(err).Str("query", query).Msg("модель не разобрала запрос, работает словарь")
-		return byDictionary, "dictionary"
+		h.blockLLM(err)
+		return byDictionary, "dictionary", err.Error(), time.Since(started)
 	}
+	h.resetLLMBlock()
 
 	classes := normalizeVocab(parsed.Classes, archiveObjectClasses)
 	colors := normalizeVocab(parsed.Colors, archiveColorNames())
 	if len(classes) == 0 && len(colors) == 0 {
 		// Модель не добавила ничего, чего не нашёл словарь: не выдаём
 		// словарь за работу модели.
-		return byDictionary, "dictionary"
+		return byDictionary, "dictionary", "", time.Since(started)
 	}
 
 	merged := byDictionary
@@ -489,7 +698,53 @@ func (h *ArchiveSearchHandler) parseQuery(ctx context.Context, query string) (ar
 		merged.Colors = colors
 	}
 	h.storeParseResult(query, merged, "llm")
-	return merged, "llm"
+	return merged, "llm", "", time.Since(started)
+}
+
+// Базовые паузы предохранителя модели: 2 минуты после первой неудачи,
+// дальше вдвое дольше, но не больше пятнадцати минут.
+const (
+	llmRetryBase = 2 * time.Minute
+	llmRetryMax  = 15 * time.Minute
+)
+
+// llmBlocked сообщает, действует ли предохранитель, и текст последней
+// ошибки для интерфейса.
+func (h *ArchiveSearchHandler) llmBlocked() (time.Time, string) {
+	h.llmMu.Lock()
+	defer h.llmMu.Unlock()
+	if h.llmDownUntil.IsZero() || time.Now().After(h.llmDownUntil) {
+		return time.Time{}, ""
+	}
+	return h.llmDownUntil, h.llmLastError
+}
+
+// blockLLM включает предохранитель после отказа модели.
+//
+// Пауза растёт с каждой неудачей подряд: на процессоре модель отвечает
+// минутами, и повторять попытку каждые две минуты — значит снова и снова
+// заставлять оператора ждать таймаут.
+func (h *ArchiveSearchHandler) blockLLM(err error) {
+	h.llmMu.Lock()
+	defer h.llmMu.Unlock()
+	h.llmFailures++
+	pause := llmRetryBase << (h.llmFailures - 1)
+	if pause > llmRetryMax {
+		pause = llmRetryMax
+	}
+	h.llmDownUntil = time.Now().Add(pause)
+	if err != nil {
+		h.llmLastError = err.Error()
+	}
+}
+
+// resetLLMBlock снимает предохранитель: модель снова ответила.
+func (h *ArchiveSearchHandler) resetLLMBlock() {
+	h.llmMu.Lock()
+	defer h.llmMu.Unlock()
+	h.llmDownUntil = time.Time{}
+	h.llmLastError = ""
+	h.llmFailures = 0
 }
 
 // queryIsReferenceName — совпадает ли запрос с именем из справочника.

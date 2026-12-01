@@ -2252,7 +2252,42 @@ export interface SemanticSearchData {
   parsed_by?: 'llm' | 'dictionary'
   /** Какие условия применил сервер: по ним рисуются чипы. */
   parsed?: { classes: string[]; colors: string[] }
+  /**
+   * Почему поиск нашёл то, что нашёл (или ничего).
+   *
+   * Появляется всегда: оператор должен видеть, что фраза ушла на словарь,
+   * что векторов за период нет или что сходство не дотянуло до порога, —
+   * иначе пустая выдача выглядит как поломка.
+   */
+  diagnostics?: ArchiveSearchDiagnostics
   results: SemanticMatch[]
+}
+
+/** Диагностика одного поиска по архиву. */
+export interface ArchiveSearchDiagnostics {
+  /** Чем разобрана фраза. */
+  engine: 'llm' | 'dictionary' | string
+  /** Текст ошибки модели, если разбор ушёл на словарь. */
+  parse_error?: string
+  parse_ms: number
+  total_ms: number
+  /** Порог сходства, с которым сравнивали. */
+  threshold: number
+  /** Событий в выбранном периоде. */
+  window_events: number
+  /** Из них с вектором кадра. */
+  events_with_vectors: number
+  /** Сколько векторов реально сравнили. */
+  compared: number
+  /** Лучшее сходство среди сравнённых; 0 — сравнения не было. */
+  best_score: number
+  vector_hits: number
+  lexical_hits: number
+  color_relaxed?: boolean
+  /** Остаток паузы предохранителя модели, мс. */
+  llm_retry_after_ms?: number
+  /** Коды причин: lang.model_down, window.empty, below.threshold и т. п. */
+  reasons?: string[]
 }
 
 /** Сохранённый поиск по архиву. */
@@ -2328,7 +2363,14 @@ export const archiveAPI = {
     offset?: number
     /** Снять выведенное условие: "classes", "colors" или оба через запятую. */
     drop?: string
-  }) => api.get<SemanticSearchData>('/archive/search', { params }),
+    /** Порог сходства: ниже него кадры в выдачу не попадают. */
+    min_score?: number
+  }) => api.get<SemanticSearchData>('/archive/search', {
+    params,
+    // Разбор фразы моделью и сравнение векторов не укладываются в общий
+    // таймаут клиента: на процессоре разбор занимает десятки секунд.
+    timeout: 60000,
+  }),
 
   /** Ссылка на снимок найденного события (для превью в результатах). */
   snapshotUrl: (eventId: string) => {

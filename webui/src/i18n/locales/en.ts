@@ -2065,6 +2065,27 @@ export default {
     semanticParsedBy: 'Query parsed by {{source}}',
     semanticParsed_llm: 'the language model',
     semanticParsed_dictionary: 'the class and colour dictionary',
+    diagEngine: 'Phrase parsed by {{source}}, {{ms}} ms',
+    diagWindow: 'Events in the period: {{events}}, with a frame vector: {{vectors}}',
+    diagHits: 'Found by meaning: {{vector}}, by words: {{lexical}}',
+    diagThreshold: 'Threshold {{threshold}} %, best similarity {{best}} %',
+    diagTime: 'Total {{ms}} ms',
+    diagModelDown:
+      'The language model did not answer ({{error}}). The phrase was parsed by the class and colour dictionary; next attempt in {{sec}} s.',
+    diagWindowEmpty: 'There are no events in the period — widen it.',
+    diagNoVectors:
+      'The events of the period have no frame vectors, so there is nothing to compare. Check that semantic search is enabled in the detection settings.',
+    diagVectorsMissing:
+      'The semantic part is empty: the events of the period have no frame vectors, so only words matched.',
+    diagBelowThreshold:
+      'Similar frames exist but the similarity is below the threshold: best {{best}} % at threshold {{threshold}} %.',
+    diagParseNothing:
+      'Neither a class nor a colour could be extracted from the phrase. Try simpler wording: “red car”, “person”.',
+    diagByNameNone:
+      'The name exists in the directory, but there are no frames in the period — widen it.',
+    diagLower: 'Show with threshold {{threshold}} %',
+    diagLowerHint: 'Repeat the search with a threshold just below the best similarity',
+    diagResetThreshold: 'Restore threshold {{threshold}} %',
     semanticChipHint: 'Remove this condition and search without it',
     semanticChipReset: 'restore all conditions',
     matchNotLoaded: 'This recording is outside the selected day or time window',
