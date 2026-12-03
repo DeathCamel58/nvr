@@ -251,11 +251,15 @@ export default function GridPage() {  const toast = useToast()
     return () => { cancelled = true }
   }, [selectedCameras, streams])
 
-  // Сбрасываем счётчик готовности при смене набора камер или сетки:
-  // иначе после переключения размера плееры стартовали бы все сразу.
+  // Сколько плиток реально видно: выбранные камеры, но не больше ячеек.
+  //
+  // Счётчик готовности НЕ сбрасываем при смене набора камер или размера
+  // сетки: уже играющие плитки не должны перезапускаться. Только уменьшаем
+  // его до числа видимых плиток; новые стартуют порциями через эффект ниже.
+  const visibleCount = Math.min(selectedCameras.length, totalCells)
   useEffect(() => {
-    setReadyCount(0)
-  }, [selected.join(','), gridIndex])
+    setReadyCount((c) => Math.min(c, visibleCount))
+  }, [visibleCount])
 
   /**
    * Постепенно увеличивает число запущенных плееров.
@@ -264,7 +268,7 @@ export default function GridPage() {  const toast = useToast()
    * таймеру. Так плееры подключаются порциями, а не все одновременно.
    */
   useEffect(() => {
-    if (readyCount >= selectedCameras.length) return
+    if (readyCount >= visibleCount) return
     if (readyCount >= PLAYER_CONCURRENCY && readyCount > 0) {
       // После первых порций даём больше времени: основные потоки уже
       // идут, и добавлять нагрузку резко не стоит.
@@ -276,7 +280,7 @@ export default function GridPage() {  const toast = useToast()
     }
     const timer = setTimeout(() => setReadyCount((c) => c + 1), 400)
     return () => clearTimeout(timer)
-  }, [readyCount, selectedCameras.length])
+  }, [readyCount, visibleCount])
 
   /** Отмечает или снимает камеру для показа в сетке. */
   const toggleCamera = useCallback((id: string) => {
